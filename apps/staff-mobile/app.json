@@ -1,0 +1,28 @@
+{
+  "expo": {
+    "name": "QR Tavolo Staff",
+    "slug": "qr-tavolo-staff",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#111111"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.tavolo.staff"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#111111"
+      },
+      "package": "com.tavolo.staff",
+      "permissions": [
+        "WAKE_LOCK",
+        "VIBRATE",
+        "FOREGROUND_SERVICE"
+      ]
+    }
+  }
+}

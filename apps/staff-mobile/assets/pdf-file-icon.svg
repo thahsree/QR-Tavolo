@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" fill="none">
+  <!-- Document Body -->
+  <path d="M110 0 H525 L750 225 V740 C750 773.137 723.137 800 690 800 H110 C76.8629 800 50 773.137 50 740 V60 C50 26.8629 76.8629 0 110 0 Z" fill="#E2574C"/>
+  <!-- Fold Flap -->
+  <path d="M525 0 V165 C525 198.137 551.863 225 585 225 H750 L525 0 Z" fill="#B53629"/>
+  <!-- Large Prominent Text -->
+  <text x="400" y="525" fill="#FFFFFF" font-size="235" font-weight="900" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" text-anchor="middle" letter-spacing="-4">PDF</text>
+</svg>

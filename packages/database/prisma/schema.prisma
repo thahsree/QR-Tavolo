@@ -1,0 +1,333 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  OWNER
+  SECONDARY_ADMIN
+  MANAGER
+  BILLER
+  WAITER
+  KITCHEN
+  PLATFORM_ADMIN
+}
+
+enum OrderStatus {
+  PLACED
+  ACCEPTED
+  PREPARING
+  READY
+  SERVED
+  CANCELLED
+  REJECTED
+}
+
+enum SessionStatus {
+  OPEN
+  BILL_REQUESTED
+  PAID
+  CLOSED
+}
+
+enum ServiceRequestType {
+  CALL_WAITER
+  WATER
+  CLEAN_TABLE
+  BILL
+}
+
+enum ServiceRequestStatus {
+  PENDING
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum PaymentMethod {
+  UPI
+  CARD
+  CASH
+  NET_BANKING
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+model Restaurant {
+  id                      String           @id @default(uuid())
+  name                    String
+  slug                    String           @unique
+  brandLogoUrl            String?
+  brandPrimaryColor       String           @default("#E11D23")
+  taxGstPercentage        Decimal          @default(5.00) @db.Decimal(5, 2)
+  serviceChargePercentage Decimal          @default(0.00) @db.Decimal(5, 2)
+  currency                String           @default("INR")
+  isActive                Boolean          @default(true)
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
+
+  users                   User[]
+  tables                  Table[]
+  sessions                TableSession[]
+  menuCategories          MenuCategory[]
+  menuItems               MenuItem[]
+  orders                  Order[]
+  serviceRequests         ServiceRequest[]
+  payments                Payment[]
+  auditLogs               AuditLog[]
+
+  @@map("restaurants")
+}
+
+model User {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  phone        String
+  name         String
+  role         UserRole   @default(WAITER)
+  pinHash      String?
+  isActive     Boolean    @default(true)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  auditLogs    AuditLog[]
+
+  @@unique([phone])
+  @@index([restaurantId, role])
+  @@map("users")
+}
+
+model Table {
+  id              String         @id @default(uuid())
+  restaurantId    String
+  restaurant      Restaurant     @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  type            String         @default("TABLE") // "TABLE" | "ROOM"
+  tableNumber     String
+  sectionName     String         @default("Main Dining")
+  capacity        Int            @default(4)
+  floorNumber     String?
+  qrSecretSalt    String
+  qrVersion       Int            @default(1)
+  isActive        Boolean        @default(true)
+  createdAt       DateTime       @default(now())
+
+  sessions        TableSession[]
+  orders          Order[]
+  serviceRequests ServiceRequest[]
+
+  @@unique([restaurantId, tableNumber])
+  @@index([restaurantId, tableNumber])
+  @@map("tables")
+}
+
+model TableSession {
+  id               String        @id @default(uuid())
+  restaurantId     String
+  restaurant       Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  tableId          String
+  table            Table         @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  status           SessionStatus @default(OPEN)
+  guestCount       Int           @default(2)
+  openedAt         DateTime      @default(now())
+  closedAt         DateTime?
+  totalAmountPaise BigInt        @default(0)
+  paidAmountPaise  BigInt        @default(0)
+
+  orders           Order[]
+  payments         Payment[]
+
+  @@index([restaurantId, tableId, status])
+  @@map("table_sessions")
+}
+
+model MenuCategory {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  name         String
+  sortOrder    Int        @default(0)
+  isActive     Boolean    @default(true)
+
+  items        MenuItem[]
+
+  @@index([restaurantId, sortOrder])
+  @@map("menu_categories")
+}
+
+model MenuItem {
+  id             String          @id @default(uuid())
+  restaurantId   String
+  restaurant     Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  categoryId     String
+  category       MenuCategory    @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  name           String
+  description    String?
+  basePricePaise BigInt
+  isVeg          Boolean         @default(false)
+  isAvailable    Boolean         @default(true) // Instant 86 toggle
+  isActive       Boolean         @default(true)
+  imageUrl       String?
+  sortOrder      Int             @default(0)
+  createdAt      DateTime        @default(now())
+
+  variants       ItemVariant[]
+  modifierGroups ModifierGroup[]
+  orderItems     OrderItem[]
+
+  @@index([restaurantId, categoryId, isAvailable])
+  @@map("menu_items")
+}
+
+model ItemVariant {
+  id              String   @id @default(uuid())
+  menuItemId      String
+  menuItem        MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  name            String
+  priceDeltaPaise BigInt   @default(0)
+  isDefault       Boolean  @default(false)
+
+  @@index([menuItemId])
+  @@map("item_variants")
+}
+
+model ModifierGroup {
+  id         String     @id @default(uuid())
+  menuItemId String
+  menuItem   MenuItem   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  name       String
+  minSelect  Int        @default(0)
+  maxSelect  Int        @default(1)
+
+  modifiers  Modifier[]
+
+  @@index([menuItemId])
+  @@map("modifier_groups")
+}
+
+model Modifier {
+  id              String        @id @default(uuid())
+  modifierGroupId String
+  modifierGroup   ModifierGroup @relation(fields: [modifierGroupId], references: [id], onDelete: Cascade)
+  name            String
+  priceDeltaPaise BigInt        @default(0)
+  isAvailable     Boolean       @default(true)
+
+  @@index([modifierGroupId])
+  @@map("modifiers")
+}
+
+model Order {
+  id             String       @id @default(uuid())
+  restaurantId   String
+  restaurant     Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  sessionId      String
+  session        TableSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  tableId        String
+  table          Table        @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  idempotencyKey String       @unique
+  status         OrderStatus  @default(PLACED)
+  subtotalPaise  BigInt
+  taxPaise       BigInt
+  totalPaise     BigInt
+  placedAt       DateTime     @default(now())
+  acceptedAt     DateTime?
+  readyAt        DateTime?
+  servedAt       DateTime?
+
+  items          OrderItem[]
+  events         OrderEvent[]
+
+  @@index([restaurantId, status, placedAt])
+  @@index([sessionId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                         String      @id @default(uuid())
+  orderId                    String
+  order                      Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItemId                 String
+  menuItem                   MenuItem    @relation(fields: [menuItemId], references: [id])
+  itemNameSnapshot           String
+  unitPricePaise             BigInt
+  quantity                   Int
+  selectedModifiersSnapshot  Json        @default("[]")
+  specialNotes               String?
+  status                     OrderStatus @default(PLACED)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderEvent {
+  id              BigInt      @id @default(autoincrement())
+  orderId         String
+  order           Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus      OrderStatus?
+  toStatus        OrderStatus
+  changedByUserId String?
+  metadata        Json        @default("{}")
+  createdAt       DateTime    @default(now())
+
+  @@index([orderId, createdAt])
+  @@map("order_events")
+}
+
+model ServiceRequest {
+  id             String               @id @default(uuid())
+  restaurantId   String
+  restaurant     Restaurant           @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  tableId        String
+  table          Table                @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  type           ServiceRequestType
+  status         ServiceRequestStatus @default(PENDING)
+  acknowledgedBy String?
+  createdAt      DateTime             @default(now())
+
+  @@index([restaurantId, status])
+  @@map("service_requests")
+}
+
+model Payment {
+  id               String        @id @default(uuid())
+  restaurantId     String
+  restaurant       Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  sessionId        String
+  session          TableSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  orderId          String?
+  gatewayReference String?
+  amountPaise      BigInt
+  method           PaymentMethod
+  status           PaymentStatus @default(PENDING)
+  idempotencyKey   String        @unique
+  createdAt        DateTime      @default(now())
+
+  @@index([restaurantId, status])
+  @@index([sessionId])
+  @@map("payments")
+}
+
+model AuditLog {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  userId       String?
+  user         User?      @relation(fields: [userId], references: [id])
+  action       String
+  entity       String
+  beforeState  Json?
+  afterState   Json?
+  createdAt    DateTime   @default(now())
+
+  @@index([restaurantId, createdAt])
+  @@map("audit_logs")
+}
