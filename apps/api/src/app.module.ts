@@ -4,6 +4,7 @@ import { PrismaService } from './common/prisma.service';
 import { RedisService } from './common/redis.service';
 import { QrCryptoService } from './common/qr-crypto.service';
 import { WhatsappOtpService } from './common/whatsapp-otp.service';
+import { HealthController } from './common/health.controller';
 import { RealtimeGateway } from './realtime/realtime.gateway';
 
 import { OrdersController } from './orders/orders.controller';
@@ -39,6 +40,7 @@ import { PlatformAdminGuard } from './platform-admin/platform-admin.guard';
     }),
   ],
   controllers: [
+    HealthController,
     OrdersController,
     MenuController,
     TablesController,
