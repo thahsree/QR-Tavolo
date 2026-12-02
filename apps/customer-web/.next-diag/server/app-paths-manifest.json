@@ -1,0 +1,6 @@
+{
+  "/_not-found/page": "app/_not-found/page.js",
+  "/r/[restaurantSlug]/menu/page": "app/r/[restaurantSlug]/menu/page.js",
+  "/r/[restaurantSlug]/t/[signedToken]/page": "app/r/[restaurantSlug]/t/[signedToken]/page.js",
+  "/page": "app/page.js"
+}

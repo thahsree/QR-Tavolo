@@ -1,0 +1,47 @@
+{
+  "pages": {
+    "/_not-found/page": [
+      "static/chunks/webpack-c66d4f303567b20a.js",
+      "static/chunks/87c73c54-24122e7b92478d00.js",
+      "static/chunks/18-68d7739dcfa59da4.js",
+      "static/chunks/main-app-0c2976b31ab8c311.js",
+      "static/chunks/app/_not-found/page-9dd928765f49db74.js"
+    ],
+    "/layout": [
+      "static/chunks/webpack-c66d4f303567b20a.js",
+      "static/chunks/87c73c54-24122e7b92478d00.js",
+      "static/chunks/18-68d7739dcfa59da4.js",
+      "static/chunks/main-app-0c2976b31ab8c311.js",
+      "static/css/718885c3ce0c9239.css",
+      "static/chunks/app/layout-5a7019bab17a752e.js"
+    ],
+    "/r/[restaurantSlug]/menu/page": [
+      "static/chunks/webpack-c66d4f303567b20a.js",
+      "static/chunks/87c73c54-24122e7b92478d00.js",
+      "static/chunks/18-68d7739dcfa59da4.js",
+      "static/chunks/main-app-0c2976b31ab8c311.js",
+      "static/chunks/103-d15194180c84bec2.js",
+      "static/chunks/144-b873f9106623415c.js",
+      "static/chunks/900-c738e8b62a23df17.js",
+      "static/chunks/app/r/[restaurantSlug]/menu/page-7a03e9b1ef179f69.js"
+    ],
+    "/r/[restaurantSlug]/t/[signedToken]/page": [
+      "static/chunks/webpack-c66d4f303567b20a.js",
+      "static/chunks/87c73c54-24122e7b92478d00.js",
+      "static/chunks/18-68d7739dcfa59da4.js",
+      "static/chunks/main-app-0c2976b31ab8c311.js",
+      "static/chunks/103-d15194180c84bec2.js",
+      "static/chunks/144-b873f9106623415c.js",
+      "static/chunks/900-c738e8b62a23df17.js",
+      "static/chunks/app/r/[restaurantSlug]/t/[signedToken]/page-8a61e9c5b5212373.js"
+    ],
+    "/page": [
+      "static/chunks/webpack-c66d4f303567b20a.js",
+      "static/chunks/87c73c54-24122e7b92478d00.js",
+      "static/chunks/18-68d7739dcfa59da4.js",
+      "static/chunks/main-app-0c2976b31ab8c311.js",
+      "static/chunks/103-d15194180c84bec2.js",
+      "static/chunks/app/page-454a77aa77ee4dcd.js"
+    ]
+  }
+}
