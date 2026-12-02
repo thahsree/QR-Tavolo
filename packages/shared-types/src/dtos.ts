@@ -143,3 +143,40 @@ export const UpdateTableSchema = z.object({
 
 export type UpdateTableDto = z.infer<typeof UpdateTableSchema>;
 
+export const UpdateRestaurantContactSchema = z.object({
+  restaurantId: z.string().uuid().optional(),
+  restaurantSlug: z.string().optional(),
+  contactPhone: z
+    .string()
+    .trim()
+    .min(7, 'Enter a valid phone number')
+    .max(20, 'Phone number is too long')
+    .regex(/^[+\d\s\-()]+$/, 'Phone number contains invalid characters'),
+});
+
+export type UpdateRestaurantContactDto = z.infer<typeof UpdateRestaurantContactSchema>;
+
+export const SendRoomWhatsappOtpSchema = z.object({
+  restaurantId: z.string().uuid(),
+  tableId: z.string().uuid(),
+  sessionId: z.string().uuid(),
+  phone: z
+    .string()
+    .trim()
+    .min(8, 'Enter a valid WhatsApp phone number')
+    .max(20, 'Phone number is too long')
+    .regex(/^[+\d\s\-()]+$/, 'Phone number contains invalid characters'),
+});
+
+export type SendRoomWhatsappOtpDto = z.infer<typeof SendRoomWhatsappOtpSchema>;
+
+export const VerifyRoomWhatsappOtpSchema = z.object({
+  restaurantId: z.string().uuid(),
+  tableId: z.string().uuid(),
+  sessionId: z.string().uuid(),
+  phone: z.string().trim().min(8).max(20),
+  otp: z.string().trim().min(4).max(6),
+});
+
+export type VerifyRoomWhatsappOtpDto = z.infer<typeof VerifyRoomWhatsappOtpSchema>;
+

@@ -8,6 +8,9 @@ export interface AuthenticatedUser {
   restaurantId: string;
   restaurantName: string;
   restaurantSlug?: string;
+  restaurantCurrency?: string;
+  restaurantTaxPercentage?: number;
+  restaurantContactPhone?: string | null;
   outletLocation?: string;
   assignedCategory?: string;
 }

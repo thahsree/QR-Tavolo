@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { resolveRestaurantContactPhone } from '../common/restaurant-contact';
 
 @Injectable()
 export class MenuService {
@@ -15,7 +16,10 @@ export class MenuService {
     const cacheKey = `menu:${restaurantSlug}`;
     const cached = await this.redis.get(cacheKey);
     if (cached) {
-      return JSON.parse(cached);
+      const parsed = JSON.parse(cached);
+      if (parsed?.restaurant && 'contactPhone' in parsed.restaurant) {
+        return parsed;
+      }
     }
 
     let restaurant = await this.prisma.restaurant.findUnique({
@@ -68,12 +72,16 @@ export class MenuService {
       throw new NotFoundException(`Restaurant "${restaurantSlug}" not found`);
     }
 
+    const contactPhone = await resolveRestaurantContactPhone(this.prisma, restaurant);
+
     const response = {
       restaurant: {
         id: restaurant.id,
         name: restaurant.name,
         slug: restaurant.slug,
+        contactPhone,
         brandPrimaryColor: restaurant.brandPrimaryColor,
+        currency: restaurant.currency || 'INR',
         taxGstPercentage: Number(restaurant.taxGstPercentage),
       },
       categories: restaurant.menuCategories.map((c) => ({

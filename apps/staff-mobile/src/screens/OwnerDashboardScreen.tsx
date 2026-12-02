@@ -6,6 +6,7 @@ import {
   ScrollView,
   TouchableOpacity,
   SafeAreaView,
+  TextInput,
   Image,
   Modal,
   Platform,
@@ -16,6 +17,16 @@ import { StaffListCard } from '../components/staff/StaffListCard';
 import { AddStaffModal } from '../components/staff/AddStaffModal';
 import { AddTableModal } from '../components/tables/AddTableModal';
 import { AddItemModal } from '../components/menu/AddItemModal';
+import { OrderSummaryModal, SubscriptionCheckoutResult } from '../components/subscription/OrderSummaryModal';
+import {
+  BILLING_REGION_PROFILES,
+  SUBSCRIPTION_PLANS,
+  SubscriptionPlanDefinition,
+  SubscriptionPlanId,
+  formatMoney,
+  getPlanMonthlyPrice,
+  resolveRegionFromCurrency,
+} from '../utils/billingLocale';
 import { CurvedBottomNav, NavTabItem } from '../components/common/CurvedBottomNav';
 import { FONTS } from '../theme/typography';
 import { COLORS } from '../theme/colors';
@@ -65,9 +76,19 @@ export default function OwnerDashboardScreen() {
   const [previewQrTable, setPreviewQrTable] = useState<TableRecord | null>(null);
   const [showAllTables, setShowAllTables] = useState(false);
   const [isUpgradePlanOpen, setIsUpgradePlanOpen] = useState(false);
+  const [checkoutPlan, setCheckoutPlan] = useState<SubscriptionPlanDefinition | null>(null);
+  const [restaurantCurrency, setRestaurantCurrency] = useState<string>(
+    user?.restaurantCurrency || 'INR'
+  );
+  const [restaurantContactPhone, setRestaurantContactPhone] = useState<string>(
+    user?.restaurantContactPhone || user?.phone || ''
+  );
+  const [isEditPhoneModalOpen, setIsEditPhoneModalOpen] = useState(false);
+  const [contactPhoneInput, setContactPhoneInput] = useState('');
+  const [isSavingContactPhone, setIsSavingContactPhone] = useState(false);
 
-  // Reports State (Item Reports, Order Reports, Stock Summary computed live from DB)
-  const [selectedReportType, setSelectedReportType] = useState<null | 'ITEMS' | 'ORDERS' | 'STOCK'>(null);
+  // Reports State (Item Reports and Order Reports computed live from DB)
+  const [selectedReportType, setSelectedReportType] = useState<null | 'ITEMS' | 'ORDERS'>(null);
   const [selectedDatePreset, setSelectedDatePreset] = useState<'This month' | 'Today' | 'Yesterday' | 'This week' | 'Last month'>('This month');
   const [isDatePresetModalOpen, setIsDatePresetModalOpen] = useState(false);
   const [selectedCustomerFilter, setSelectedCustomerFilter] = useState<'All Diners' | 'Dine-in Tables' | 'Room Service'>('All Diners');
@@ -78,7 +99,16 @@ export default function OwnerDashboardScreen() {
   const [ordersData, setOrdersData] = useState<any[]>([]);
 
   // Active Subscription Plan State
-  const [currentPlan, setCurrentPlan] = useState({
+  const [currentPlan, setCurrentPlan] = useState<{
+    id: SubscriptionPlanId;
+    name: string;
+    price: string;
+    billingCycle: string;
+    renewsOn: string;
+    capacityLimit: string;
+    activeCount: string;
+  }>({
+    id: 'pro',
     name: 'Pro Restaurant & Hotel Tier',
     price: '₹2,999 / mo',
     billingCycle: 'Monthly (Auto-renews)',
@@ -238,17 +268,6 @@ export default function OwnerDashboardScreen() {
     });
   }, [filteredOrdersForReport]);
 
-  const stockReportsData = useMemo(() => {
-    return menuItems.map((m) => ({
-      id: m.id,
-      name: m.name,
-      category: m.cat || 'Uncategorized',
-      stock: m.isAvailable === false ? 0 : 1,
-      unitPrice: Number(m.price || 0),
-      status: m.isAvailable === false ? 'Sold Out (86)' : 'In Stock',
-    }));
-  }, [menuItems]);
-
   const reportFinancials = useMemo(() => {
     const netTaxable = filteredOrdersForReport.reduce(
       (acc, o) => acc + Number(o.subtotalPaise || 0) / 100,
@@ -307,9 +326,12 @@ export default function OwnerDashboardScreen() {
 
   // Map API Table response to Owner TableRecord
   const mapApiTableToRecord = useCallback((t: any): TableRecord => {
-    const activeTotalPaise = t.activeSession?.totalAmountPaise || 0;
-    const status: TableRecord['status'] =
-      t.status === 'BILL_REQUESTED'
+    const activeTotalPaise = Number(t.activeSession?.totalAmountPaise || 0);
+    const hasItems = !Array.isArray(t.activeSession?.items) || t.activeSession.items.length > 0;
+    const hasBillableOrder = activeTotalPaise > 0 && hasItems;
+    const status: TableRecord['status'] = !hasBillableOrder
+      ? 'VACANT'
+      : t.status === 'BILL_REQUESTED'
         ? 'BILL_DUE'
         : t.status === 'OPEN'
           ? 'DINING'
@@ -337,6 +359,21 @@ export default function OwnerDashboardScreen() {
 
   const refreshMenuFromApi = useCallback(async () => {
     const data = await staffApi.getMenu(user?.restaurantSlug || 'wharf');
+    if (data?.restaurant?.currency) {
+      setRestaurantCurrency(data.restaurant.currency);
+    }
+    if (data?.restaurant?.contactPhone) {
+      setRestaurantContactPhone(data.restaurant.contactPhone);
+    } else {
+      staffApi
+        .getRestaurantProfile(user?.restaurantId, user?.restaurantSlug)
+        .then((profile) => {
+          if (profile?.contactPhone) {
+            setRestaurantContactPhone(profile.contactPhone);
+          }
+        })
+        .catch(() => {});
+    }
     if (data && Array.isArray(data.categories)) {
       const flattened: MenuItemRecord[] = [];
       data.categories.forEach((cat: any) => {
@@ -645,6 +682,33 @@ const handleAddStaff = async (
   }
 };
 
+const handleSaveRestaurantPhone = async () => {
+  const cleaned = contactPhoneInput.trim();
+  if (!cleaned) {
+    showAlert('Invalid Phone', 'Please enter a valid restaurant contact number.');
+    return;
+  }
+
+  setIsSavingContactPhone(true);
+  try {
+    const updated = await staffApi.updateRestaurantContact({
+      restaurantId: user.restaurantId,
+      restaurantSlug: user.restaurantSlug || 'wharf',
+      contactPhone: cleaned,
+    });
+    setRestaurantContactPhone(updated.contactPhone || cleaned);
+    setIsEditPhoneModalOpen(false);
+    showAlert(
+      'Restaurant Phone Updated',
+      `Room guests will now call ${updated.contactPhone || cleaned} via the Call Restaurant button.`
+    );
+  } catch (err: any) {
+    showAlert('Update Failed', err?.message || 'Could not update restaurant phone number.');
+  } finally {
+    setIsSavingContactPhone(false);
+  }
+};
+
 const handleConfirmLogout = () => {
   confirmAction(
     'Sign Out of Terminal',
@@ -677,11 +741,6 @@ const handleExportXls = (title: string) => {
     });
     const totalRev = orderReportsData.reduce((acc, o) => acc + o.amount, 0);
     csv += `\n"TOTAL ORDERS: ${orderReportsData.length}","","","","","Total Order Value:","INR ${totalRev.toFixed(2)}"\n`;
-  } else {
-    csv += `"S.No","Item Name","Category","Base Unit Rate (INR)","Status"\n`;
-    stockReportsData.forEach((s, idx) => {
-      csv += `"${idx + 1}","${s.name}","${s.category}",${s.unitPrice.toFixed(2)},"${s.status}"\n`;
-    });
   }
 
   if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -1038,27 +1097,18 @@ return (
                 </TouchableOpacity>
 
                 <TouchableOpacity
-                  style={styles.reportsMenuItem}
+                  style={[styles.reportsMenuItem, { borderBottomWidth: 0 }]}
                   onPress={() => setSelectedReportType('ORDERS')}
                   activeOpacity={0.7}
                 >
                   <Text style={styles.reportsMenuItemText}>Order Reports</Text>
                   <Text style={styles.reportsMenuChevron}>›</Text>
                 </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[styles.reportsMenuItem, { borderBottomWidth: 0 }]}
-                  onPress={() => setSelectedReportType('STOCK')}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.reportsMenuItemText}>Stock Summary</Text>
-                  <Text style={styles.reportsMenuChevron}>›</Text>
-                </TouchableOpacity>
               </View>
             </View>
           )}
 
-          {/* SCREEN B: Selected Report Detail View (Screenshot 1: Item Reports / Order Reports / Stock Summary) */}
+          {/* SCREEN B: Selected Report Detail View (Item Reports / Order Reports) */}
           {selectedReportType !== null && (
             <View style={styles.reportDetailView}>
               {/* 1. Top Header Row: < Back Arrow, Title, Pdf and xls badges */}
@@ -1075,9 +1125,7 @@ return (
                     </View>
                   </TouchableOpacity>
                   <Text style={styles.reportDetailTitle}>
-                    {selectedReportType === 'ITEMS' && 'Item Reports'}
-                    {selectedReportType === 'ORDERS' && 'Order Reports'}
-                    {selectedReportType === 'STOCK' && 'Stock Summary'}
+                    {selectedReportType === 'ITEMS' ? 'Item Reports' : 'Order Reports'}
                   </Text>
                 </View>
 
@@ -1085,7 +1133,7 @@ return (
                   {/* PDF Export File Icon Button (Exact match to uploaded SVG) */}
                   <TouchableOpacity
                     style={styles.fileBadgeBtn}
-                    onPress={() => handleExportPdf(selectedReportType === 'ITEMS' ? 'Item Reports' : selectedReportType === 'ORDERS' ? 'Order Reports' : 'Stock Summary')}
+                    onPress={() => handleExportPdf(selectedReportType === 'ITEMS' ? 'Item Reports' : 'Order Reports')}
                     activeOpacity={0.8}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
@@ -1099,7 +1147,7 @@ return (
                   {/* XLS Export File Icon Button (Edited SVG for XLS) */}
                   <TouchableOpacity
                     style={styles.fileBadgeBtn}
-                    onPress={() => handleExportXls(selectedReportType === 'ITEMS' ? 'Item Reports' : selectedReportType === 'ORDERS' ? 'Order Reports' : 'Stock Summary')}
+                    onPress={() => handleExportXls(selectedReportType === 'ITEMS' ? 'Item Reports' : 'Order Reports')}
                     activeOpacity={0.8}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
@@ -1201,46 +1249,6 @@ return (
                 </View>
               )}
 
-              {/* Stock Summary List */}
-              {selectedReportType === 'STOCK' && (
-                <View style={styles.reportItemsList}>
-                  {stockReportsData.length === 0 ? (
-                    <View style={styles.itemReportCard}>
-                      <Text style={styles.itemReportColLabel}>No menu items added yet.</Text>
-                    </View>
-                  ) : stockReportsData.map((stk, idx) => (
-                    <View key={stk.id} style={styles.itemReportCard}>
-                      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <Text style={styles.itemReportName}>{stk.name}</Text>
-                        <View style={[
-                          styles.stockStatusBadge,
-                          stk.status === 'In Stock' && styles.stockStatusInStock,
-                          stk.status.includes('86') && styles.stockStatusOut,
-                        ]}>
-                          <Text style={[
-                            styles.stockStatusBadgeText,
-                            stk.status === 'In Stock' && { color: '#059669' },
-                            stk.status.includes('86') && { color: '#DC2626' },
-                          ]}>
-                            {stk.status}
-                          </Text>
-                        </View>
-                      </View>
-                      <View style={styles.itemReportColsRow}>
-                        <View style={styles.itemReportCol}>
-                          <Text style={styles.itemReportColLabel}>Category</Text>
-                          <Text style={styles.itemReportColVal}>{stk.category}</Text>
-                        </View>
-                        <View style={styles.itemReportCol}>
-                          <Text style={styles.itemReportColLabel}>Menu Price</Text>
-                          <Text style={styles.itemReportColVal}>₹{stk.unitPrice.toFixed(2)}</Text>
-                        </View>
-                      </View>
-                      {idx < stockReportsData.length - 1 && <View style={styles.itemReportDivider} />}
-                    </View>
-                  ))}
-                </View>
-              )}
             </View>
           )}
         </View>
@@ -1312,9 +1320,27 @@ return (
                 <Text style={styles.settingKey}>OPERATIONAL ROLE</Text>
                 <Text style={[styles.settingVal, { color: '#2563EB' }]}>OWNER (FULL CONTROL)</Text>
               </View>
-              <View style={[styles.settingRow, { borderBottomWidth: 0 }]}>
+              <View style={styles.settingRow}>
                 <Text style={styles.settingKey}>OUTLET BRANCH</Text>
                 <Text style={styles.settingVal}>{selectedOutlet}</Text>
+              </View>
+              <View style={[styles.settingRow, { borderBottomWidth: 0 }]}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={styles.settingKey}>RESTAURANT PHONE (ROOM CALLS)</Text>
+                  <Text style={styles.printerStatus}>
+                    {restaurantContactPhone || 'Not set'} • Shown on Hotel Room QRs
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.printerTestBtn}
+                  onPress={() => {
+                    setContactPhoneInput(restaurantContactPhone || user.phone || '');
+                    setIsEditPhoneModalOpen(true);
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.printerTestText}>EDIT</Text>
+                </TouchableOpacity>
               </View>
             </View>
           </View>
@@ -1544,7 +1570,7 @@ return (
     )}
 
     {/* Upgrade Subscription Plan Modal (Navigated from Current Plan Card) */}
-    <Modal visible={isUpgradePlanOpen} transparent animationType="slide">
+    <Modal visible={isUpgradePlanOpen && checkoutPlan === null} transparent animationType="slide">
       <View style={styles.upgradeModalOverlay}>
         <View style={styles.upgradeModalCard}>
           <View style={styles.upgradeModalHeader}>
@@ -1558,102 +1584,122 @@ return (
           </View>
 
           <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
-            {/* Plan 1: Starter */}
-            <View style={styles.planOptionCard}>
-              <View style={styles.planOptionTop}>
-                <View>
-                  <Text style={styles.planOptionName}>Starter Cafe & Dine</Text>
-                  <Text style={styles.planOptionLimit}>Up to 15 Tables</Text>
-                </View>
-                <Text style={styles.planOptionPrice}>₹1,499<Text style={styles.planOptionPerMo}>/mo</Text></Text>
-              </View>
-              <View style={styles.planFeatureList}>
-                <Text style={styles.planFeatureItem}>✓ 15 Dine-in tables with QR ordering</Text>
-                <Text style={styles.planFeatureItem}>✓ 2 Staff logins (Biller & Kitchen)</Text>
-                <Text style={styles.planFeatureItem}>✓ Standard thermal receipt printer sync</Text>
-              </View>
-              <TouchableOpacity
-                style={styles.planSwitchBtn}
-                onPress={() => {
-                  setCurrentPlan({
-                    name: 'Starter Cafe & Dine',
-                    price: '₹1,499 / mo',
-                    billingCycle: 'Monthly (Auto-renews)',
-                    renewsOn: 'Monthly Billing',
-                    capacityLimit: 'Up to 15 Tables',
-                    activeCount: `${tables.length} Active Spaces`,
-                  });
-                  setIsUpgradePlanOpen(false);
-                  showAlert('Plan Updated', 'Switched to Starter Cafe & Dine tier (₹1,499/mo).');
-                }}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.planSwitchBtnText}>Switch to Starter</Text>
-              </TouchableOpacity>
-            </View>
+            {(() => {
+              const activeRegion = resolveRegionFromCurrency(restaurantCurrency);
+              const regionProfile = BILLING_REGION_PROFILES[activeRegion];
 
-            {/* Plan 2: Pro Restaurant & Hotel (Current Active) */}
-            <View style={[styles.planOptionCard, styles.planOptionCardActive]}>
-              <View style={styles.currentTierRibbon}>
-                <Text style={styles.currentTierRibbonText}>CURRENT ACTIVE PLAN</Text>
-              </View>
-              <View style={styles.planOptionTop}>
-                <View>
-                  <Text style={styles.planOptionName}>Pro Restaurant & Hotel</Text>
-                  <Text style={styles.planOptionLimit}>Up to 50 Tables & Hotel Rooms</Text>
-                </View>
-                <Text style={styles.planOptionPrice}>₹2,999<Text style={styles.planOptionPerMo}>/mo</Text></Text>
-              </View>
-              <View style={styles.planFeatureList}>
-                <Text style={styles.planFeatureItem}>✓ 50 Dining tables + Hotel rooms</Text>
-                <Text style={styles.planFeatureItem}>✓ Room-service QR + Dine-in QR stands</Text>
-                <Text style={styles.planFeatureItem}>✓ Unlimited staff accounts with RBAC</Text>
-                <Text style={styles.planFeatureItem}>✓ Live KDS kitchen tickets & auto-print</Text>
-                <Text style={styles.planFeatureItem}>✓ Item analytics, categories & inventory</Text>
-              </View>
-              <View style={styles.activePlanBadgeBox}>
-                <Text style={styles.activePlanBadgeBoxText}>CURRENT ACTIVE PLAN</Text>
-              </View>
-            </View>
+              return SUBSCRIPTION_PLANS.map((plan) => {
+                const isActive = plan.id === currentPlan.id;
+                const priceNum = getPlanMonthlyPrice(plan, activeRegion);
+                const formattedPrice = formatMoney(
+                  priceNum,
+                  regionProfile.currency,
+                  regionProfile.locale,
+                  0
+                );
 
-            {/* Plan 3: Enterprise Multi-Chain */}
-            <View style={styles.planOptionCard}>
-              <View style={styles.planOptionTop}>
-                <View>
-                  <Text style={styles.planOptionName}>Enterprise Multi-Chain</Text>
-                  <Text style={styles.planOptionLimit}>Unlimited Tables & Hotel Rooms</Text>
-                </View>
-                <Text style={styles.planOptionPrice}>₹5,999<Text style={styles.planOptionPerMo}>/mo</Text></Text>
-              </View>
-              <View style={styles.planFeatureList}>
-                <Text style={styles.planFeatureItem}>✓ Unlimited tables & rooms across all branches</Text>
-                <Text style={styles.planFeatureItem}>✓ Centralized multi-outlet admin & analytics</Text>
-                <Text style={styles.planFeatureItem}>✓ Custom hotel branding & white-label domain</Text>
-                <Text style={styles.planFeatureItem}>✓ Dedicated 24/7 Account Manager & Priority Hotline</Text>
-              </View>
-              <TouchableOpacity
-                style={styles.planUpgradeBtn}
-                onPress={() => {
-                  setCurrentPlan({
-                    name: 'Enterprise Multi-Chain',
-                    price: '₹5,999 / mo',
-                    billingCycle: 'Monthly (Auto-renews)',
-                    renewsOn: 'Monthly Billing',
-                    capacityLimit: 'Unlimited Tables & Hotel Rooms',
-                    activeCount: `${tables.length} Active Spaces`,
-                  });
-                  setIsUpgradePlanOpen(false);
-                  showAlert('Plan Upgraded', 'Successfully upgraded to Enterprise Multi-Chain Tier (₹5,999/mo). All limits unlocked!');
-                }}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.planUpgradeBtnText}>Upgrade to Enterprise (₹5,999/mo)</Text>
-              </TouchableOpacity>
-            </View>
+                return (
+                  <View
+                    key={plan.id}
+                    style={[styles.planOptionCard, isActive && styles.planOptionCardActive]}
+                  >
+                    {isActive && (
+                      <View style={styles.currentTierRibbon}>
+                        <Text style={styles.currentTierRibbonText}>CURRENT ACTIVE PLAN</Text>
+                      </View>
+                    )}
+
+                    <View style={styles.planOptionTop}>
+                      <View>
+                        <Text style={styles.planOptionName}>{plan.name}</Text>
+                        <Text style={styles.planOptionLimit}>{plan.capacityLimit}</Text>
+                      </View>
+                      <Text style={styles.planOptionPrice}>
+                        {formattedPrice}
+                        <Text style={styles.planOptionPerMo}>/mo</Text>
+                      </Text>
+                    </View>
+
+                    <View style={styles.planFeatureList}>
+                      {plan.features.map((feat) => (
+                        <Text key={feat} style={styles.planFeatureItem}>
+                          ✓ {feat}
+                        </Text>
+                      ))}
+                    </View>
+
+                    {isActive ? (
+                      <View style={styles.activePlanBadgeBox}>
+                        <Text style={styles.activePlanBadgeBoxText}>CURRENT ACTIVE PLAN</Text>
+                      </View>
+                    ) : (
+                      <TouchableOpacity
+                        style={
+                          plan.isRecommendedUpgrade ? styles.planUpgradeBtn : styles.planSwitchBtn
+                        }
+                        onPress={() => setCheckoutPlan(plan)}
+                        activeOpacity={0.8}
+                      >
+                        <Text
+                          style={
+                            plan.isRecommendedUpgrade
+                              ? styles.planUpgradeBtnText
+                              : styles.planSwitchBtnText
+                          }
+                        >
+                          {plan.isRecommendedUpgrade
+                            ? `${plan.ctaLabel} (${formattedPrice}/mo)`
+                            : plan.ctaLabel}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                );
+              });
+            })()}
           </ScrollView>
         </View>
       </View>
     </Modal>
+
+    {/* Subscription Checkout Order Summary Page */}
+    <OrderSummaryModal
+      visible={checkoutPlan !== null}
+      plan={checkoutPlan}
+      currentPlanName={currentPlan.name}
+      restaurantName={user.restaurantName}
+      outletLocation={selectedOutlet}
+      ownerPhone={user.phone}
+      defaultCurrency={restaurantCurrency}
+      onBack={() => setCheckoutPlan(null)}
+      onClose={() => {
+        setCheckoutPlan(null);
+        setIsUpgradePlanOpen(false);
+      }}
+      onConfirmPayment={(result: SubscriptionCheckoutResult) => {
+        const cycleLabel =
+          result.billingCycle === 'ANNUAL' ? 'Annual (Auto-renews)' : 'Monthly (Auto-renews)';
+        const renewLabel =
+          result.billingCycle === 'ANNUAL' ? 'Annual Billing' : 'Monthly Billing';
+
+        setCurrentPlan({
+          id: result.plan.id,
+          name: result.plan.name,
+          price: result.formattedRecurringPrice,
+          billingCycle: cycleLabel,
+          renewsOn: renewLabel,
+          capacityLimit: result.plan.capacityLimit,
+          activeCount: `${tables.length} Active Spaces`,
+        });
+        setRestaurantCurrency(result.currency);
+        setCheckoutPlan(null);
+        setIsUpgradePlanOpen(false);
+        showAlert(
+          'Subscription Confirmed',
+          `Upgraded to ${result.plan.name} (${result.formattedTotalPaid} paid via ${result.paymentMethod}, Ref: ${result.invoiceRef}).${result.taxId ? ` Tax ID: ${result.taxId}.` : ''}`
+        );
+      }}
+    />
 
     {/* Date Preset Modal */}
     <Modal visible={isDatePresetModalOpen} transparent animationType="fade">
@@ -1753,9 +1799,7 @@ return (
                   <Text style={styles.pdfReportHeading}>
                     {selectedReportType === 'ITEMS'
                       ? 'ITEM SALES & REVENUE REPORT'
-                      : selectedReportType === 'ORDERS'
-                        ? 'ORDER TRANSACTIONS STATEMENT'
-                        : 'STOCK INVENTORY SUMMARY'}
+                      : 'ORDER TRANSACTIONS STATEMENT'}
                   </Text>
                   <Text style={styles.pdfPeriodText}>Period: {getDateRangeString(selectedDatePreset)}</Text>
                   <Text style={styles.pdfPeriodText}>Filter: {selectedCustomerFilter}</Text>
@@ -1812,28 +1856,6 @@ return (
                 </View>
               )}
 
-              {/* Data Table: Stock Summary */}
-              {selectedReportType === 'STOCK' && (
-                <View style={styles.pdfTable}>
-                  <View style={styles.pdfTableHeaderRow}>
-                    <Text style={[styles.pdfTh, { width: 28 }]}>#</Text>
-                    <Text style={[styles.pdfTh, { flex: 2 }]}>ITEM NAME</Text>
-                    <Text style={[styles.pdfTh, { flex: 1.2 }]}>CATEGORY</Text>
-                    <Text style={[styles.pdfTh, { flex: 1, textAlign: 'center' }]}>PRICE</Text>
-                    <Text style={[styles.pdfTh, { flex: 1, textAlign: 'right' }]}>STATUS</Text>
-                  </View>
-                  {stockReportsData.map((stk, idx) => (
-                    <View key={stk.id} style={[styles.pdfTableRow, idx % 2 === 1 && styles.pdfTableRowAlt]}>
-                      <Text style={[styles.pdfTd, { width: 28 }]}>{idx + 1}</Text>
-                      <Text style={[styles.pdfTd, { flex: 2, fontWeight: '700' }]}>{stk.name}</Text>
-                      <Text style={[styles.pdfTd, { flex: 1.2 }]}>{stk.category}</Text>
-                      <Text style={[styles.pdfTd, { flex: 1, textAlign: 'center' }]}>₹{stk.unitPrice.toFixed(2)}</Text>
-                      <Text style={[styles.pdfTd, { flex: 1, textAlign: 'right' }]}>{stk.status}</Text>
-                    </View>
-                  ))}
-                </View>
-              )}
-
               {/* Financial Summary Box */}
               <View style={styles.pdfSummaryBox}>
                 <View style={styles.pdfSummaryRow}>
@@ -1841,9 +1863,7 @@ return (
                   <Text style={styles.pdfSummaryVal}>
                     {selectedReportType === 'ITEMS'
                       ? `${itemReportsData.reduce((acc, i) => acc + i.qty, 0)} Units`
-                      : selectedReportType === 'STOCK'
-                        ? `${stockReportsData.length} Menu Items`
-                        : `${orderReportsData.length} Orders`}
+                      : `${orderReportsData.length} Orders`}
                   </Text>
                 </View>
                 <View style={styles.pdfSummaryRow}>
@@ -1885,6 +1905,51 @@ return (
               activeOpacity={0.8}
             >
               <Text style={styles.pdfPrintActionText}>🖨️ PRINT / DOWNLOAD PDF</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+
+    {/* Edit Restaurant Contact Phone Modal (Room Call Button Number) */}
+    <Modal visible={isEditPhoneModalOpen} transparent animationType="fade">
+      <View style={styles.modalOverlay}>
+        <View style={styles.pickerCard}>
+          <View style={styles.pickerHeaderRow}>
+            <Text style={styles.pickerHeaderTitle}>Restaurant Call Number</Text>
+            <TouchableOpacity onPress={() => setIsEditPhoneModalOpen(false)} style={styles.closeBtn}>
+              <Text style={styles.closeBtnText}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.phoneModalHint}>
+            Displayed on the "Call Restaurant" button when guests scan Hotel Room QR codes.
+          </Text>
+          <TextInput
+            style={styles.phoneModalInput}
+            placeholder="e.g. +91 98200 00001"
+            placeholderTextColor="#9CA3AF"
+            keyboardType="phone-pad"
+            value={contactPhoneInput}
+            onChangeText={setContactPhoneInput}
+            autoFocus={true}
+          />
+          <View style={styles.phoneModalBtnRow}>
+            <TouchableOpacity
+              style={styles.phoneModalCancelBtn}
+              onPress={() => setIsEditPhoneModalOpen(false)}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.phoneModalCancelText}>CANCEL</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.phoneModalSaveBtn, isSavingContactPhone && { opacity: 0.7 }]}
+              onPress={handleSaveRestaurantPhone}
+              disabled={isSavingContactPhone}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.phoneModalSaveText}>
+                {isSavingContactPhone ? 'SAVING...' : 'SAVE NUMBER'}
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -3239,26 +3304,6 @@ const styles = StyleSheet.create({
     marginVertical: 12,
   },
 
-  /* Stock Status Badges */
-  stockStatusBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 3,
-  },
-  stockStatusBadgeText: {
-    fontFamily: FONTS.bold,
-    fontSize: 9,
-    fontWeight: '700',
-  },
-  stockStatusInStock: {
-    backgroundColor: '#ECFDF5',
-  },
-  stockStatusLow: {
-    backgroundColor: '#FFFBEB',
-  },
-  stockStatusOut: {
-    backgroundColor: '#FEF2F2',
-  },
 
   /* Generic Picker Modal Elements */
   modalOverlay: {
@@ -3532,5 +3577,57 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFFFFF',
     letterSpacing: 0.5,
+  },
+  phoneModalHint: {
+    fontFamily: FONTS.regular,
+    fontSize: 12,
+    color: '#6B7280',
+    lineHeight: 17,
+    marginBottom: 12,
+  },
+  phoneModalInput: {
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    borderRadius: 6,
+    paddingHorizontal: 12,
+    height: 42,
+    fontFamily: FONTS.regular,
+    fontSize: 14,
+    color: '#111827',
+    backgroundColor: '#FFFFFF',
+    marginBottom: 14,
+    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none', outlineWidth: 0 } as any) : {}),
+  },
+  phoneModalBtnRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  phoneModalCancelBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#D1D5DB',
+    borderRadius: 6,
+    paddingVertical: 10,
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+  },
+  phoneModalCancelText: {
+    fontFamily: FONTS.bold,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#374151',
+  },
+  phoneModalSaveBtn: {
+    flex: 1,
+    borderRadius: 6,
+    paddingVertical: 10,
+    alignItems: 'center',
+    backgroundColor: '#2563EB',
+  },
+  phoneModalSaveText: {
+    fontFamily: FONTS.bold,
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
 });

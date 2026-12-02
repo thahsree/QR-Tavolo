@@ -8,6 +8,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { PrismaService } from '../common/prisma.service';
 import { RedisService } from '../common/redis.service';
+import { resolveRestaurantContactPhone } from '../common/restaurant-contact';
 import {
   StaffLoginDto,
   SendOtpDto,
@@ -127,6 +128,11 @@ export class AuthService {
       restaurantSlug: user.restaurant?.slug || 'wharf',
     };
 
+    const restaurantContactPhone = await resolveRestaurantContactPhone(
+      this.prisma,
+      user.restaurant,
+    );
+
     return {
       accessToken: this.jwtService.sign(payload),
       user: {
@@ -137,6 +143,9 @@ export class AuthService {
         restaurantId: user.restaurantId,
         restaurantName: user.restaurant?.name || "The Fisherman's Wharf",
         restaurantSlug: user.restaurant?.slug || 'wharf',
+        restaurantCurrency: user.restaurant?.currency || 'INR',
+        restaurantTaxPercentage: Number(user.restaurant?.taxGstPercentage ?? 5),
+        restaurantContactPhone: restaurantContactPhone || user.phone,
       },
     };
   }

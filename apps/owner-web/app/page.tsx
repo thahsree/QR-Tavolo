@@ -14,6 +14,8 @@ export default function OwnerDashboardPage() {
     activeTab,
     setActiveTab,
     restaurantName,
+    restaurantContactPhone,
+    updateRestaurantContactPhone,
     isConnected,
     toastMessage,
     triggerToast,
@@ -41,6 +43,29 @@ export default function OwnerDashboardPage() {
   const [spaceSection, setSpaceSection] = useState('Main Dining');
   const [spaceCapacity, setSpaceCapacity] = useState('4');
   const [spaceFloor, setSpaceFloor] = useState('1');
+
+  // Restaurant Contact Number state (for Hotel Room Call Restaurant button)
+  const [contactPhoneInput, setContactPhoneInput] = useState('');
+  const [isSavingPhone, setIsSavingPhone] = useState(false);
+
+  React.useEffect(() => {
+    setContactPhoneInput(restaurantContactPhone || '');
+  }, [restaurantContactPhone]);
+
+  const handleSaveContactPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = contactPhoneInput.trim();
+    if (!cleaned) {
+      triggerToast('Enter a restaurant phone number.');
+      return;
+    }
+    setIsSavingPhone(true);
+    try {
+      await updateRestaurantContactPhone(cleaned);
+    } finally {
+      setIsSavingPhone(false);
+    }
+  };
 
   const handleSaveMenuItem = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,12 +162,43 @@ export default function OwnerDashboardPage() {
                 <LiveOrderFeedTable orders={orders} isConnected={isConnected} />
               </div>
 
-              <div>
+              <div className="space-y-6">
                 <QuickStockControl
                   items={stockItems}
                   onToggleStock={toggleStock}
                   onOpenFullEditor={() => setActiveTab('menu')}
                 />
+
+                <form
+                  onSubmit={handleSaveContactPhone}
+                  className="bg-white border border-neutral-200 rounded p-4 space-y-3"
+                >
+                  <div>
+                    <h3 className="text-xs font-bold text-neutral-900 uppercase tracking-wider">
+                      RESTAURANT CALL NUMBER
+                    </h3>
+                    <p className="text-[11px] text-neutral-500 mt-0.5">
+                      Shown on the Call Restaurant button for hotel room QRs
+                    </p>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="tel"
+                      value={contactPhoneInput}
+                      onChange={(e) => setContactPhoneInput(e.target.value)}
+                      placeholder="+91 98200 00001"
+                      className="flex-1 min-w-0 border border-neutral-300 rounded px-3 py-2 text-xs text-neutral-900 focus:outline-none focus:border-neutral-900"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSavingPhone}
+                      className="px-3 py-2 bg-neutral-900 hover:bg-neutral-800 disabled:opacity-60 text-white rounded text-[11px] font-bold uppercase tracking-wider shrink-0"
+                    >
+                      {isSavingPhone ? 'SAVING...' : 'SAVE'}
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
           </>

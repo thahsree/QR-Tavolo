@@ -5,6 +5,7 @@ interface TableSelectorModalProps {
   isOpen: boolean;
   tables: TableOptionApiResponse[];
   currentTableNumber: string;
+  isBrowseOnly?: boolean;
   onClose: () => void;
   onSelectTable: (table: TableOptionApiResponse) => void;
 }
@@ -13,6 +14,7 @@ export const TableSelectorModal: React.FC<TableSelectorModalProps> = ({
   isOpen,
   tables,
   currentTableNumber,
+  isBrowseOnly = false,
   onClose,
   onSelectTable,
 }) => {
@@ -35,7 +37,9 @@ export const TableSelectorModal: React.FC<TableSelectorModalProps> = ({
               CHOOSE YOUR TABLE OR ROOM
             </h3>
             <p className="text-[11px] text-neutral-500">
-              Select where you are seated so your order reaches you directly
+              {isBrowseOnly
+                ? 'Select an available table or room to start ordering'
+                : 'Select where you are seated so your order reaches you directly'}
             </p>
           </div>
           <button
@@ -81,26 +85,39 @@ export const TableSelectorModal: React.FC<TableSelectorModalProps> = ({
         <div className="flex-1 overflow-y-auto p-4 grid grid-cols-2 gap-2.5">
           {filtered.map((t) => {
             const isRoom = t.type === 'ROOM';
-            const isSelected = t.tableNumber === currentTableNumber;
+            const isSelected = Boolean(currentTableNumber) && t.tableNumber === currentTableNumber;
             const isOccupied = t.status !== 'VACANT';
+            const isBlocked = isOccupied && !isSelected;
             return (
               <button
                 key={t.id}
                 type="button"
-                onClick={() => onSelectTable(t)}
+                disabled={isBlocked}
+                onClick={() => {
+                  if (isBlocked) return;
+                  if (isSelected) {
+                    onClose();
+                    return;
+                  }
+                  onSelectTable(t);
+                }}
                 className={`text-left p-3 rounded-lg border transition-all flex flex-col justify-between ${
                   isSelected
                     ? 'border-[#E11D23] bg-red-50/70 ring-1 ring-[#E11D23]'
-                    : 'border-neutral-200 bg-white hover:border-neutral-900'
+                    : isBlocked
+                      ? 'border-neutral-200 bg-neutral-100 opacity-60 cursor-not-allowed'
+                      : 'border-neutral-200 bg-white hover:border-neutral-900'
                 }`}
               >
                 <div className="flex items-start justify-between gap-1">
                   <span className="font-bold text-xs text-neutral-900 uppercase">
                     {isRoom ? `🏨 Room ${t.tableNumber}` : `🍽️ Table ${t.tableNumber}`}
                   </span>
-                  {isSelected && (
+                  {isSelected ? (
                     <span className="text-[10px] font-bold text-[#E11D23]">✓</span>
-                  )}
+                  ) : isBlocked ? (
+                    <span className="text-[10px] text-neutral-400">🔒</span>
+                  ) : null}
                 </div>
 
                 <div className="text-[11px] text-neutral-500 mt-1">
@@ -112,12 +129,18 @@ export const TableSelectorModal: React.FC<TableSelectorModalProps> = ({
                 <div className="mt-2">
                   <span
                     className={`inline-block text-[9px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider ${
-                      isOccupied
-                        ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      isSelected
+                        ? 'bg-red-50 text-[#E11D23] border border-red-200'
+                        : isOccupied
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                          : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     }`}
                   >
-                    {isOccupied ? 'Active Session' : 'Available'}
+                    {isSelected
+                      ? 'Your Table'
+                      : isOccupied
+                        ? 'Occupied'
+                        : 'Available'}
                   </span>
                 </div>
               </button>

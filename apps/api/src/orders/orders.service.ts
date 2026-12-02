@@ -30,19 +30,36 @@ export class OrdersService {
   }
 
   private serializeOrder(o: any) {
+    const customerPhone =
+      o.table?.type === 'ROOM'
+        ? o.session?.verifiedGuestPhone || o.customerPhone || null
+        : null;
+
     return {
       ...o,
+      customerPhone,
       subtotalPaise: Number(o.subtotalPaise),
       taxPaise: Number(o.taxPaise),
       totalPaise: Number(o.totalPaise),
       items: (o.items || []).map((i: any) => ({
         ...i,
         unitPricePaise: Number(i.unitPricePaise),
+        ...(i.menuItem
+          ? {
+              menuItem: {
+                ...i.menuItem,
+                basePricePaise: Number(i.menuItem.basePricePaise),
+              },
+            }
+          : {}),
       })),
     };
   }
 
-  async createOrder(dto: CreateOrderDto) {
+  async createOrder(
+    dto: CreateOrderDto,
+    options?: { skipRoomPhoneCheck?: boolean },
+  ) {
     // 1. Idempotency Check
     const existingOrder = await this.prisma.order.findUnique({
       where: { idempotencyKey: dto.idempotencyKey },
@@ -69,6 +86,20 @@ export class OrdersService {
     });
     if (!session || session.status === 'CLOSED') {
       throw new BadRequestException('Table session is invalid or closed');
+    }
+
+    if (session.table?.type === 'ROOM' && !options?.skipRoomPhoneCheck) {
+      const rows = await this.prisma.$queryRaw<
+        Array<{ verifiedGuestPhone: string | null }>
+      >`
+        SELECT "verifiedGuestPhone" FROM "table_sessions" WHERE "id" = ${session.id} LIMIT 1
+      `;
+      const verifiedPhone = rows[0]?.verifiedGuestPhone?.trim();
+      if (!verifiedPhone) {
+        throw new BadRequestException(
+          'Please verify your WhatsApp number via OTP before placing a room order.',
+        );
+      }
     }
 
     // 3. Fetch Menu Items to Freeze Snapshots
@@ -118,6 +149,13 @@ export class OrdersService {
 
     // 5. Database Transaction (ACID write)
     const newOrder = await this.prisma.$transaction(async (tx) => {
+      const priorActiveOrders = await tx.order.count({
+        where: {
+          sessionId: dto.sessionId,
+          status: { notIn: [OrderStatus.CANCELLED, OrderStatus.REJECTED] },
+        },
+      });
+
       const order = await tx.order.create({
         data: {
           restaurantId: dto.restaurantId,
@@ -135,6 +173,7 @@ export class OrdersService {
         include: {
           items: { include: { menuItem: { include: { category: true } } } },
           table: true,
+          session: true,
         },
       });
 
@@ -142,6 +181,7 @@ export class OrdersService {
         where: { id: dto.sessionId },
         data: {
           totalAmountPaise: { increment: totalPaise },
+          ...(priorActiveOrders === 0 ? { openedAt: new Date() } : {}),
         },
       });
 
@@ -192,18 +232,21 @@ export class OrdersService {
             });
           }
 
-    return this.createOrder({
-            restaurantId: table.restaurantId,
-            tableId: table.id,
-            sessionId: session.id,
-            idempotencyKey: `pos-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-            items: body.items.map((it) => ({
-              menuItemId: it.menuItemId,
-              quantity: it.quantity,
-              selectedModifiers: [],
-              specialNotes: it.specialNotes,
-            })),
-        });
+    return this.createOrder(
+      {
+        restaurantId: table.restaurantId,
+        tableId: table.id,
+        sessionId: session.id,
+        idempotencyKey: `pos-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        items: body.items.map((it) => ({
+          menuItemId: it.menuItemId,
+          quantity: it.quantity,
+          selectedModifiers: [],
+          specialNotes: it.specialNotes,
+        })),
+      },
+      { skipRoomPhoneCheck: true },
+    );
       }
 
   async updateOrderStatus(orderId: string, dto: UpdateOrderStatusDto, userId?: string) {
@@ -220,11 +263,21 @@ export class OrdersService {
             OrderStatus.ACCEPTED,
             OrderStatus.PREPARING,
             OrderStatus.READY,
+            OrderStatus.SERVED,
             OrderStatus.REJECTED,
             OrderStatus.CANCELLED,
           ],
-          [OrderStatus.ACCEPTED]: [OrderStatus.PREPARING, OrderStatus.READY, OrderStatus.CANCELLED],
-          [OrderStatus.PREPARING]: [OrderStatus.READY, OrderStatus.CANCELLED],
+          [OrderStatus.ACCEPTED]: [
+            OrderStatus.PREPARING,
+            OrderStatus.READY,
+            OrderStatus.SERVED,
+            OrderStatus.CANCELLED,
+          ],
+          [OrderStatus.PREPARING]: [
+            OrderStatus.READY,
+            OrderStatus.SERVED,
+            OrderStatus.CANCELLED,
+          ],
           [OrderStatus.READY]: [OrderStatus.SERVED, OrderStatus.PREPARING],
           [OrderStatus.SERVED]: [],
           [OrderStatus.CANCELLED]: [],
@@ -252,6 +305,11 @@ export class OrdersService {
             },
           });
 
+          await tx.orderItem.updateMany({
+            where: { orderId },
+            data: { status: dto.status },
+          });
+
           await tx.orderEvent.create({
             data: {
               orderId,
@@ -261,6 +319,25 @@ export class OrdersService {
               metadata: dto as any,
             },
           });
+
+          if (
+            dto.status === OrderStatus.CANCELLED ||
+            dto.status === OrderStatus.REJECTED
+          ) {
+            const activeTotals = await tx.order.aggregate({
+              where: {
+                sessionId: order.sessionId,
+                status: { notIn: [OrderStatus.CANCELLED, OrderStatus.REJECTED] },
+              },
+              _sum: { totalPaise: true },
+            });
+            await tx.tableSession.update({
+              where: { id: order.sessionId },
+              data: {
+                totalAmountPaise: activeTotals._sum.totalPaise ?? BigInt(0),
+              },
+            });
+          }
 
           return u;
         });
@@ -272,7 +349,7 @@ export class OrdersService {
           updatedAt: new Date().toISOString(),
         });
 
-        return updated;
+        return this.serializeOrder(updated);
       }
 
   async getLiveOrders(restaurantId ?: string) {
@@ -289,6 +366,7 @@ export class OrdersService {
             include: {
               items: { include: { menuItem: { include: { category: true } } } },
               table: true,
+              session: true,
             },
             orderBy: { placedAt: 'desc' },
           });
@@ -305,6 +383,7 @@ export class OrdersService {
             include: {
               items: { include: { menuItem: { include: { category: true } } } },
               table: true,
+              session: true,
             },
             orderBy: { placedAt: 'desc' },
             take: 100,

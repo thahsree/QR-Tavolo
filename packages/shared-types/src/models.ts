@@ -12,6 +12,7 @@ export interface Restaurant {
   id: string;
   name: string;
   slug: string;
+  contactPhone?: string | null;
   brandLogoUrl?: string | null;
   brandPrimaryColor: string;
   taxGstPercentage: number;

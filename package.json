@@ -12,13 +12,16 @@
     "dev:api": "npm --workspace=@tavolo/api run dev",
     "dev:customer": "npm --workspace=@tavolo/customer-web run dev",
     "dev:owner": "npm --workspace=@tavolo/owner-web run dev",
+    "dev:admin": "npm --workspace=@tavolo/admin-web run dev",
     "dev:staff": "npm --workspace=@tavolo/staff-mobile run start",
     "build": "turbo run build",
     "lint": "turbo run lint",
     "test": "turbo run test",
     "db:generate": "npm --workspace=@tavolo/database run db:generate",
     "db:push": "npm --workspace=@tavolo/database run db:push",
-    "db:seed": "npm --workspace=@tavolo/database run db:seed"
+    "db:seed": "npm --workspace=@tavolo/database run db:seed",
+    "docker:up": "docker compose up -d --wait",
+    "docker:stop": "docker compose stop"
   },
   "overrides": {
     "react-native": "0.76.6",

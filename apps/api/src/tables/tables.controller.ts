@@ -12,7 +12,12 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { TablesService } from './tables.service';
-import { CreateTableSchema, UpdateTableSchema } from '@tavolo/shared-types';
+import {
+  CreateTableSchema,
+  UpdateTableSchema,
+  SendRoomWhatsappOtpSchema,
+  VerifyRoomWhatsappOtpSchema,
+} from '@tavolo/shared-types';
 
 @Controller('tables')
 export class TablesController {
@@ -78,5 +83,25 @@ export class TablesController {
       amountPaise: Number(body?.amountPaise || 0),
       method: body?.method,
     });
+  }
+
+  @Post('room-otp/send')
+  @HttpCode(HttpStatus.OK)
+  async sendRoomWhatsappOtp(@Body() body: any) {
+    const parseResult = SendRoomWhatsappOtpSchema.safeParse(body);
+    if (!parseResult.success) {
+      throw new BadRequestException(parseResult.error.format());
+    }
+    return this.tablesService.sendRoomWhatsappOtp(parseResult.data);
+  }
+
+  @Post('room-otp/verify')
+  @HttpCode(HttpStatus.OK)
+  async verifyRoomWhatsappOtp(@Body() body: any) {
+    const parseResult = VerifyRoomWhatsappOtpSchema.safeParse(body);
+    if (!parseResult.success) {
+      throw new BadRequestException(parseResult.error.format());
+    }
+    return this.tablesService.verifyRoomWhatsappOtp(parseResult.data);
   }
 }

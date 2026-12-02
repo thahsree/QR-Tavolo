@@ -13,7 +13,7 @@ import { CurvedBottomNav, NavTabItem } from '../components/common/CurvedBottomNa
 import { FONTS } from '../theme/typography';
 import { COLORS } from '../theme/colors';
 import { staffApi, getStaffSocket } from '../services/api';
-import { WsServerEvents, OrderStatus } from '@tavolo/shared-types';
+import { WsClientEvents, WsServerEvents, OrderStatus } from '@tavolo/shared-types';
 import { showAlert, confirmAction } from '../utils/platformAlert';
 
 interface KitchenTicket {
@@ -172,13 +172,30 @@ export default function KitchenScreen() {
     loadOrdersFromApi();
   };
 
+  const syncKitchenRoomAndOrders = () => {
+    if (user?.restaurantId) {
+      socket.emit(WsClientEvents.JOIN_RESTAURANT, {
+        restaurantId: user.restaurantId,
+        role: user.role,
+      });
+    }
+    loadOrdersFromApi();
+  };
+
+  if (socket.connected) {
+    syncKitchenRoomAndOrders();
+  }
+  socket.on('connect', syncKitchenRoomAndOrders);
   socket.on(WsServerEvents.NEW_ORDER, handleNewOrder);
   socket.on(WsServerEvents.ORDER_UPDATED, handleOrderUpdated);
+  const pollTimer = setInterval(loadOrdersFromApi, 5000);
   return () => {
+    clearInterval(pollTimer);
+    socket.off('connect', syncKitchenRoomAndOrders);
     socket.off(WsServerEvents.NEW_ORDER, handleNewOrder);
     socket.off(WsServerEvents.ORDER_UPDATED, handleOrderUpdated);
   };
-}, [user?.restaurantId, loadOrdersFromApi]);
+}, [user?.restaurantId, user?.role, loadOrdersFromApi]);
 
 // Quick Recall / Restore Ticket back to Cooking
 const handleRecallTicket = (ticket: KitchenTicket) => {

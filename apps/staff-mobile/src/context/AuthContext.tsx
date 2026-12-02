@@ -82,10 +82,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (user.restaurantId) {
           const socket = getStaffSocket();
-          socket.emit(WsClientEvents.JOIN_RESTAURANT, {
-            restaurantId: user.restaurantId,
-            role: user.role,
-          });
+          const joinRestaurantRoom = () => {
+            socket.emit(WsClientEvents.JOIN_RESTAURANT, {
+              restaurantId: user.restaurantId,
+              role: user.role,
+            });
+          };
+          if (socket.connected) {
+            joinRestaurantRoom();
+          }
+          socket.on('connect', joinRestaurantRoom);
+          return () => {
+            socket.off('connect', joinRestaurantRoom);
+          };
         }
       }, [user]);
 
@@ -111,6 +120,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           restaurantId: res.user.restaurantId,
           restaurantName: res.user.restaurantName || '',
           restaurantSlug: res.user.restaurantSlug || '',
+          restaurantCurrency: res.user.restaurantCurrency || 'INR',
+          restaurantTaxPercentage:
+            typeof res.user.restaurantTaxPercentage === 'number'
+              ? res.user.restaurantTaxPercentage
+              : undefined,
+          restaurantContactPhone: res.user.restaurantContactPhone || res.user.phone || null,
           outletLocation: res.user.outletLocation || res.user.restaurantName || '',
         };
         setUser(loggedInUser);

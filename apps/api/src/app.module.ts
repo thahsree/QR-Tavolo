@@ -3,6 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { PrismaService } from './common/prisma.service';
 import { RedisService } from './common/redis.service';
 import { QrCryptoService } from './common/qr-crypto.service';
+import { WhatsappOtpService } from './common/whatsapp-otp.service';
 import { RealtimeGateway } from './realtime/realtime.gateway';
 
 import { OrdersController } from './orders/orders.controller';
@@ -23,6 +24,13 @@ import { AuthService } from './auth/auth.service';
 import { StaffController } from './staff/staff.controller';
 import { StaffService } from './staff/staff.service';
 
+import { RestaurantsController } from './restaurants/restaurants.controller';
+import { RestaurantsService } from './restaurants/restaurants.service';
+
+import { PlatformAdminController } from './platform-admin/platform-admin.controller';
+import { PlatformAdminService } from './platform-admin/platform-admin.service';
+import { PlatformAdminGuard } from './platform-admin/platform-admin.guard';
+
 @Module({
   imports: [
     JwtModule.register({
@@ -37,11 +45,14 @@ import { StaffService } from './staff/staff.service';
     ServiceRequestsController,
     AuthController,
     StaffController,
+    RestaurantsController,
+    PlatformAdminController,
   ],
   providers: [
     PrismaService,
     RedisService,
     QrCryptoService,
+    WhatsappOtpService,
     RealtimeGateway,
     OrdersService,
     MenuService,
@@ -49,6 +60,9 @@ import { StaffService } from './staff/staff.service';
     ServiceRequestsService,
     AuthService,
     StaffService,
+    RestaurantsService,
+    PlatformAdminService,
+    PlatformAdminGuard,
   ],
 })
 export class AppModule {}

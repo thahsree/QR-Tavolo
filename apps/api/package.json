@@ -5,10 +5,10 @@
   "scripts": {
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\"",
-    "start": "nest start",
-    "dev": "nest start --watch",
-    "start:debug": "nest start --debug --watch",
-    "start:prod": "node dist/main",
+    "start": "node ../../scripts/with-docker.cjs nest start",
+    "dev": "node ../../scripts/with-docker.cjs nest start --watch",
+    "start:debug": "node ../../scripts/with-docker.cjs nest start --debug --watch",
+    "start:prod": "node ../../scripts/with-docker.cjs node dist/main",
     "test": "jest"
   },
   "dependencies": {

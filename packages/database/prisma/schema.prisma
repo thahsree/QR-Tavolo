@@ -65,6 +65,7 @@ model Restaurant {
   id                      String           @id @default(uuid())
   name                    String
   slug                    String           @unique
+  contactPhone            String?
   brandLogoUrl            String?
   brandPrimaryColor       String           @default("#E11D23")
   taxGstPercentage        Decimal          @default(5.00) @db.Decimal(5, 2)
@@ -83,6 +84,10 @@ model Restaurant {
   serviceRequests         ServiceRequest[]
   payments                Payment[]
   auditLogs               AuditLog[]
+  subscription            TenantSubscription?
+  saasInvoices            SaasInvoice[]
+  featureFlags            TenantFeatureFlag[]
+  whatsappCreditLedger    WhatsappCreditLedger[]
 
   @@map("restaurants")
 }
@@ -130,14 +135,16 @@ model Table {
 }
 
 model TableSession {
-  id               String        @id @default(uuid())
-  restaurantId     String
-  restaurant       Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  tableId          String
-  table            Table         @relation(fields: [tableId], references: [id], onDelete: Cascade)
-  status           SessionStatus @default(OPEN)
-  guestCount       Int           @default(2)
-  openedAt         DateTime      @default(now())
+  id                     String        @id @default(uuid())
+  restaurantId           String
+  restaurant             Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  tableId                String
+  table                  Table         @relation(fields: [tableId], references: [id], onDelete: Cascade)
+  status                 SessionStatus @default(OPEN)
+  guestCount             Int           @default(2)
+  verifiedGuestPhone     String?
+  guestPhoneVerifiedAt   DateTime?
+  openedAt               DateTime      @default(now())
   closedAt         DateTime?
   totalAmountPaise BigInt        @default(0)
   paidAmountPaise  BigInt        @default(0)
@@ -330,4 +337,172 @@ model AuditLog {
 
   @@index([restaurantId, createdAt])
   @@map("audit_logs")
+}
+
+model SubscriptionPlan {
+  id                      String               @id @default(uuid())
+  code                    String               @unique
+  name                    String
+  description             String?
+  monthlyPriceInrPaise    BigInt
+  monthlyPriceUsdCents    Int
+  annualPriceInrPaise     BigInt
+  annualPriceUsdCents     Int
+  maxTables               Int                  @default(25)
+  maxRooms                Int                  @default(10)
+  includedWhatsappCredits Int                  @default(500)
+  features                Json                 @default("[]")
+  isActive                Boolean              @default(true)
+  createdAt               DateTime             @default(now())
+  updatedAt               DateTime             @updatedAt
+
+  subscriptions           TenantSubscription[]
+
+  @@map("subscription_plans")
+}
+
+model TenantSubscription {
+  id                    String           @id @default(uuid())
+  restaurantId          String           @unique
+  restaurant            Restaurant       @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  planId                String
+  plan                  SubscriptionPlan @relation(fields: [planId], references: [id])
+  status                String           @default("ACTIVE") // TRIALING | ACTIVE | PAST_DUE | SUSPENDED | CANCELED
+  billingCycle          String           @default("MONTHLY") // MONTHLY | ANNUAL
+  currency              String           @default("INR")
+  trialEndsAt           DateTime?
+  currentPeriodStart    DateTime         @default(now())
+  currentPeriodEnd      DateTime
+  gatewayProvider       String           @default("RAZORPAY") // RAZORPAY | STRIPE | MANUAL
+  gatewayCustomerId     String?
+  gatewaySubscriptionId String?
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  invoices              SaasInvoice[]
+
+  @@index([status])
+  @@map("tenant_subscriptions")
+}
+
+model SaasInvoice {
+  id             String              @id @default(uuid())
+  invoiceNumber  String              @unique
+  restaurantId   String
+  restaurant     Restaurant          @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  subscriptionId String?
+  subscription   TenantSubscription? @relation(fields: [subscriptionId], references: [id])
+  currency       String              @default("INR")
+  subtotalMinor  BigInt
+  taxRatePercent Decimal             @default(18.00) @db.Decimal(5, 2)
+  taxAmountMinor BigInt
+  totalMinor     BigInt
+  gstin          String?
+  sacCode        String              @default("998314")
+  status         String              @default("PAID") // PAID | OPEN | FAILED | VOID
+  issuedAt       DateTime            @default(now())
+  paidAt         DateTime?
+
+  @@index([restaurantId, issuedAt])
+  @@map("saas_invoices")
+}
+
+model TenantFeatureFlag {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  featureKey   String
+  enabled      Boolean    @default(true)
+  updatedAt    DateTime   @updatedAt
+
+  @@unique([restaurantId, featureKey])
+  @@map("tenant_feature_flags")
+}
+
+model WhatsappTemplate {
+  id         String             @id @default(uuid())
+  name       String             @unique
+  category   String             @default("MARKETING") // MARKETING | UTILITY | AUTHENTICATION
+  language   String             @default("en")
+  headerText String?
+  bodyText   String
+  footerText String?
+  ctaLabel   String?
+  ctaUrl     String?
+  status     String             @default("APPROVED") // APPROVED | PENDING | REJECTED
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
+
+  campaigns  WhatsappCampaign[]
+
+  @@map("whatsapp_templates")
+}
+
+model WhatsappCampaign {
+  id                 String               @id @default(uuid())
+  name               String
+  audienceScope      String               @default("B2C_DINERS") // B2C_DINERS | B2B_OWNERS | ROOM_GUESTS | REPEAT_DINERS | LAPSED_DINERS
+  targetRestaurantId String?
+  templateId         String
+  template           WhatsappTemplate     @relation(fields: [templateId], references: [id])
+  status             String               @default("DRAFT") // DRAFT | SCHEDULED | SENDING | COMPLETED | FAILED
+  scheduledAt        DateTime?
+  sentAt             DateTime?
+  totalRecipients    Int                  @default(0)
+  sentCount          Int                  @default(0)
+  deliveredCount     Int                  @default(0)
+  readCount          Int                  @default(0)
+  failedCount        Int                  @default(0)
+  estimatedCostMinor BigInt               @default(0)
+  createdByUserId    String?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  logs               WhatsappMessageLog[]
+
+  @@index([status, createdAt])
+  @@map("whatsapp_campaigns")
+}
+
+model WhatsappMessageLog {
+  id                String           @id @default(uuid())
+  campaignId        String
+  campaign          WhatsappCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  restaurantId      String?
+  recipientPhone    String
+  recipientName     String?
+  providerMessageId String?
+  status            String           @default("SENT") // QUEUED | SENT | DELIVERED | READ | FAILED
+  errorMessage      String?
+  sentAt            DateTime         @default(now())
+  deliveredAt       DateTime?
+  readAt            DateTime?
+
+  @@index([campaignId, status])
+  @@map("whatsapp_message_logs")
+}
+
+model GuestWhatsappOptIn {
+  id         String    @id @default(uuid())
+  phone      String    @unique
+  optedIn    Boolean   @default(true)
+  optedOutAt DateTime?
+  source     String    @default("WHATSAPP_OTP")
+  updatedAt  DateTime  @updatedAt
+
+  @@map("guest_whatsapp_opt_ins")
+}
+
+model WhatsappCreditLedger {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  delta        Int
+  balanceAfter Int
+  reason       String
+  referenceId  String?
+  createdAt    DateTime   @default(now())
+
+  @@index([restaurantId, createdAt])
+  @@map("whatsapp_credit_ledger")
 }

@@ -17,7 +17,7 @@ export function getStaffSocket(): Socket {
     socket = io(WS_BASE_URL, {
       transports: ['websocket', 'polling'],
       autoConnect: true,
-      reconnectionAttempts: 5,
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
     });
   }
@@ -37,6 +37,45 @@ export const staffApi = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.message || 'OTP verification failed');
+    }
+    return await res.json();
+  },
+
+  /**
+   * Fetch Restaurant Profile & Contact Phone
+   */
+  async getRestaurantProfile(restaurantId?: string, restaurantSlug?: string) {
+    try {
+      const params = new URLSearchParams();
+      if (restaurantId) params.set('restaurantId', restaurantId);
+      if (restaurantSlug) params.set('restaurantSlug', restaurantSlug);
+      const query = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(`${API_BASE_URL}/restaurants/profile${query}`);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (err) {
+      console.warn('[staffApi] getRestaurantProfile error:', err);
+      return null;
+    }
+  },
+
+  /**
+   * Owner: Update Restaurant Contact Phone (displayed on Hotel Room Call Restaurant button)
+   */
+  async updateRestaurantContact(data: {
+    restaurantId?: string;
+    restaurantSlug?: string;
+    contactPhone: string;
+  }) {
+    const res = await fetch(`${API_BASE_URL}/restaurants/contact`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const msg = Array.isArray(err.message) ? err.message.join(', ') : err.message;
+      throw new Error(msg || `Update contact phone failed: ${res.status}`);
     }
     return await res.json();
   },

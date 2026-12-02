@@ -34,6 +34,12 @@ export interface MenuItemApiResponse {
   bestseller?: boolean;
   chefPick?: boolean;
   imageUrl?: string;
+  variants?: {
+    id: string;
+    name: string;
+    priceDeltaPaise: number;
+    isDefault?: boolean;
+  }[];
 }
 
 export interface MenuApiResponse {
@@ -41,6 +47,7 @@ export interface MenuApiResponse {
     id: string;
     name: string;
     slug: string;
+    contactPhone?: string | null;
   };
   categories: {
     id: string;
@@ -165,5 +172,63 @@ export const dinerApi = {
       console.error('[dinerApi] sendServiceRequest error:', err);
       throw err;
     }
+  },
+
+  /**
+   * Send WhatsApp OTP to verify guest mobile before room ordering
+   */
+  async sendRoomWhatsappOtp(payload: {
+    restaurantId: string;
+    tableId: string;
+    sessionId: string;
+    phone: string;
+  }) {
+    const res = await fetch(`${API_BASE_URL}/tables/room-otp/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+      throw new Error(msg || `Could not send WhatsApp OTP (${res.status})`);
+    }
+    return data as {
+      success: boolean;
+      deliveryMode: 'WHATSAPP_CLOUD' | 'DUMMY';
+      phone: string;
+      expiresInSeconds: number;
+      message: string;
+      demoOtp?: string;
+    };
+  },
+
+  /**
+   * Verify WhatsApp OTP for an active room session
+   */
+  async verifyRoomWhatsappOtp(payload: {
+    restaurantId: string;
+    tableId: string;
+    sessionId: string;
+    phone: string;
+    otp: string;
+  }) {
+    const res = await fetch(`${API_BASE_URL}/tables/room-otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = Array.isArray(data.message) ? data.message.join(', ') : data.message;
+      throw new Error(msg || `OTP verification failed (${res.status})`);
+    }
+    return data as {
+      verified: boolean;
+      sessionId: string;
+      verifiedGuestPhone: string;
+    };
   },
 };

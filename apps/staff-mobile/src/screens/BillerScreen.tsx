@@ -10,21 +10,26 @@ import {
   TextInput,
   Platform,
   Image,
+  Linking,
 } from 'react-native';
 import { useAuth } from '../context/AuthContext';
 import { AppHeader } from '../components/common/AppHeader';
 import { AddItemModal } from '../components/menu/AddItemModal';
+import { AddTableModal } from '../components/tables/AddTableModal';
 import { CurvedBottomNav, NavTabItem } from '../components/common/CurvedBottomNav';
 import { FONTS } from '../theme/typography';
 import { COLORS } from '../theme/colors';
 import { staffApi, getStaffSocket } from '../services/api';
-import { WsServerEvents, PaymentMethod } from '@tavolo/shared-types';
+import { WsClientEvents, WsServerEvents, PaymentMethod, OrderStatus } from '@tavolo/shared-types';
 import { showAlert, confirmAction } from '../utils/platformAlert';
 
 const ACTIVE_BLUE = '#2563EB';
 
 export interface OrderItem {
   id: string;
+  orderId?: string;
+  orderStatus?: string;
+  placedAt?: string;
   name: string;
   category: string;
   qty: number;
@@ -34,14 +39,18 @@ export interface OrderItem {
   notes?: string;
 }
 
+const getOrdersValue = (orders: OrderItem[]): number =>
+  orders.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
+
 export interface TableState {
   id: string;
   tableNumber: string;
   type: 'TABLE' | 'ROOM';
   section: string;
-  status: 'VACANT' | 'DINING' | 'READY_BILL' | 'SERVICE_CALL';
+  status: 'VACANT' | 'DINING' | 'SERVICE_CALL';
   guests?: number;
   activeOrderTime?: string;
+  customerPhone?: string;
   orders: OrderItem[];
   discountPercent?: number;
   discountAmount?: number;
@@ -141,8 +150,9 @@ export default function BillerScreen() {
   // Settings State matching Admin Dashboard
   const [autoPrintKds, setAutoPrintKds] = useState(true);
 
-  // Filter state for Floor POS Grid
-  const [floorFilter, setFloorFilter] = useState<'ALL' | 'OCCUPIED' | 'READY_BILL' | 'VACANT'>('ALL');
+  // Filter & Search state for Floor POS Grid
+  const [floorFilter, setFloorFilter] = useState<'ALL' | 'OCCUPIED' | 'VACANT'>('ALL');
+  const [floorSearchQuery, setFloorSearchQuery] = useState('');
 
   // Service Alerts Feed (Live from API + Socket.IO, newest on top)
   const [alerts, setAlerts] = useState<ServiceAlertItem[]>([]);
@@ -164,6 +174,7 @@ export default function BillerScreen() {
 
   // Modals & Active Selections
   const [selectedTableForBill, setSelectedTableForBill] = useState<TableState | null>(null);
+  const [updatingOrderKey, setUpdatingOrderKey] = useState<string | null>(null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [lastSettledBill, setLastSettledBill] = useState<SettledBillRecord | null>(null);
@@ -173,6 +184,7 @@ export default function BillerScreen() {
   // Manual POS State (Live Catalog from API)
   const [menuCatalog, setMenuCatalog] = useState<PosCatalogItem[]>([]);
   const [isAddItemOpen, setIsAddItemOpen] = useState(false);
+  const [isAddTableOpen, setIsAddTableOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<PosCatalogItem | null>(null);
   const [selectedMenuCategoryFilter, setSelectedMenuCategoryFilter] = useState('ALL');
   const [isManualPosOpen, setIsManualPosOpen] = useState(false);
@@ -212,19 +224,29 @@ export default function BillerScreen() {
               ? t.tableNumber
               : `T-${t.tableNumber}`;
 
+          const rawOrders: OrderItem[] = Array.isArray(t.activeSession?.items)
+            ? t.activeSession.items
+            : [];
+          const hasBillableOrder = rawOrders.length > 0 && getOrdersValue(rawOrders) > 0;
+
           const hasCall = pendingTableIds.has(t.id);
-          const mappedStatus: TableState['status'] =
-            t.status === 'BILL_REQUESTED'
-              ? 'READY_BILL'
-              : hasCall && t.status !== 'VACANT'
-                ? 'SERVICE_CALL'
-                : t.status === 'OPEN'
-                  ? 'DINING'
-                  : 'VACANT';
+          const mappedStatus: TableState['status'] = !hasBillableOrder
+            ? 'VACANT'
+            : hasCall && t.status !== 'VACANT'
+              ? 'SERVICE_CALL'
+              : t.status === 'OPEN' || t.status === 'BILL_REQUESTED'
+                ? 'DINING'
+                : 'VACANT';
 
           const elapsedLabel = t.activeSession?.startedAt
             ? formatRelativeAlertTime(t.activeSession.startedAt).replace(' ago', '')
             : 'Live';
+
+          const guestPhone =
+            t.customerPhone ||
+            t.activeSession?.customerPhone ||
+            t.activeSession?.verifiedGuestPhone ||
+            undefined;
 
           return {
             id: t.id,
@@ -234,7 +256,8 @@ export default function BillerScreen() {
             status: mappedStatus,
             guests: mappedStatus === 'VACANT' ? undefined : t.activeSession?.guestCount || t.capacity || 2,
             activeOrderTime: mappedStatus === 'VACANT' ? undefined : elapsedLabel,
-            orders: Array.isArray(t.activeSession?.items) ? t.activeSession.items : [],
+            customerPhone: isRoom && guestPhone ? String(guestPhone).trim() : undefined,
+            orders: hasBillableOrder ? rawOrders : [],
           };
         });
 
@@ -322,6 +345,16 @@ export default function BillerScreen() {
 
     const socket = getStaffSocket();
 
+    const syncRoomAndFloor = () => {
+      if (user.restaurantId) {
+        socket.emit(WsClientEvents.JOIN_RESTAURANT, {
+          restaurantId: user.restaurantId,
+          role: user.role,
+        });
+      }
+      refreshFloorAndRequests();
+    };
+
     const handleServiceRequestNew = (req: any) => {
       if (req?.id) {
         const formatted = formatServiceRequestToAlert(req);
@@ -356,20 +389,28 @@ export default function BillerScreen() {
       }
     };
 
+    if (socket.connected) {
+      syncRoomAndFloor();
+    }
+    socket.on('connect', syncRoomAndFloor);
     socket.on(WsServerEvents.SERVICE_REQUEST_NEW, handleServiceRequestNew);
     socket.on(WsServerEvents.SERVICE_REQUEST_RESOLVED, handleServiceRequestResolved);
     socket.on(WsServerEvents.NEW_ORDER, handleOrderChange);
     socket.on(WsServerEvents.ORDER_UPDATED, handleOrderChange);
     socket.on(WsServerEvents.ITEM_AVAILABILITY_CHANGED, handleAvailabilityChange);
 
+    const pollTimer = setInterval(refreshFloorAndRequests, 5000);
+
     return () => {
+      clearInterval(pollTimer);
+      socket.off('connect', syncRoomAndFloor);
       socket.off(WsServerEvents.SERVICE_REQUEST_NEW, handleServiceRequestNew);
       socket.off(WsServerEvents.SERVICE_REQUEST_RESOLVED, handleServiceRequestResolved);
       socket.off(WsServerEvents.NEW_ORDER, handleOrderChange);
       socket.off(WsServerEvents.ORDER_UPDATED, handleOrderChange);
       socket.off(WsServerEvents.ITEM_AVAILABILITY_CHANGED, handleAvailabilityChange);
     };
-  }, [user?.restaurantId, user?.restaurantSlug, refreshFloorAndRequests, refreshMenuCatalog]);
+  }, [user?.restaurantId, user?.restaurantSlug, user?.role, refreshFloorAndRequests, refreshMenuCatalog]);
 
 // Derive categories dynamically like Admin Menu
 const posCategoryChips = useMemo(() => {
@@ -498,7 +539,7 @@ const [splitGuestsCount, setSplitGuestsCount] = useState(2);
 
 // Helper: Calculate Bill Financials
 const calculateBillTotals = (table: TableState) => {
-  const subtotal = table.orders.reduce((acc, item) => acc + item.price * item.qty, 0);
+  const subtotal = getOrdersValue(table.orders);
   const discountRate = table.discountPercent || 0;
   const discountAmt = table.discountAmount || (subtotal * discountRate) / 100;
   const taxable = Math.max(0, subtotal - discountAmt);
@@ -553,14 +594,25 @@ const shiftSummary = useMemo(() => {
 
 // Filtered Tables
 const filteredTables = useMemo(() => {
+  const normalizedQuery = floorSearchQuery.trim().toLowerCase();
+  const compactQuery = normalizedQuery.replace(/[\s-]+/g, '');
+
   return tables.filter((t) => {
-    if (floorFilter === 'ALL') return true;
-    if (floorFilter === 'OCCUPIED') return t.status !== 'VACANT';
-    if (floorFilter === 'READY_BILL') return t.status === 'READY_BILL';
-    if (floorFilter === 'VACANT') return t.status === 'VACANT';
-    return true;
+    if (floorFilter === 'OCCUPIED' && t.status === 'VACANT') return false;
+    if (floorFilter === 'VACANT' && t.status !== 'VACANT') return false;
+
+    if (!normalizedQuery) return true;
+
+    const tableLabelLower = t.tableNumber.toLowerCase();
+    const compactLabel = tableLabelLower.replace(/[\s-]+/g, '');
+    return (
+      tableLabelLower.includes(normalizedQuery) ||
+      (compactQuery.length > 0 && compactLabel.includes(compactQuery)) ||
+      t.section.toLowerCase().includes(normalizedQuery) ||
+      t.type.toLowerCase().includes(normalizedQuery)
+    );
   });
-}, [tables, floorFilter]);
+}, [tables, floorFilter, floorSearchQuery]);
 
   // Alerts Management
   const handleAttendAlert = async (id: string, tableNumber: string) => {
@@ -600,15 +652,87 @@ const filteredTables = useMemo(() => {
   const confirmVoid = (itemId: string, reason: string) => {
     if (!selectedTableForBill) return;
     const updatedOrders = selectedTableForBill.orders.filter((o) => o.id !== itemId);
+    const hasBillableOrder = updatedOrders.length > 0 && getOrdersValue(updatedOrders) > 0;
     const updatedTable: TableState = {
       ...selectedTableForBill,
       orders: updatedOrders,
-      status: updatedOrders.length === 0 ? 'VACANT' : selectedTableForBill.status,
+      status: hasBillableOrder ? selectedTableForBill.status : 'VACANT',
     };
 
     setTables((prev) => prev.map((t) => (t.id === updatedTable.id ? updatedTable : t)));
     setSelectedTableForBill(updatedTable);
     showAlert('Item Voided', `Item removed from bill. Reason: ${reason}`);
+  };
+
+  // Mark a single kitchen order (or all unserved orders on a table) as SERVED
+  const applyLocalServedState = (tableId: string, orderIds: Set<string>) => {
+    const updateTableOrders = (tbl: TableState): TableState => ({
+      ...tbl,
+      orders: tbl.orders.map((item) =>
+        item.orderId && orderIds.has(item.orderId)
+          ? { ...item, status: 'SERVED', orderStatus: 'SERVED' }
+          : item
+      ),
+    });
+
+    setTables((prev) => prev.map((t) => (t.id === tableId ? updateTableOrders(t) : t)));
+    setSelectedTableForBill((curr) =>
+      curr && curr.id === tableId ? updateTableOrders(curr) : curr
+    );
+  };
+
+  const handleMarkOrderServed = async (tableId: string, orderId: string) => {
+    if (!orderId || updatingOrderKey) return;
+    setUpdatingOrderKey(orderId);
+    applyLocalServedState(tableId, new Set([orderId]));
+
+    try {
+      await staffApi.updateOrderStatus(orderId, OrderStatus.SERVED);
+      await refreshFloorAndRequests();
+    } catch (err: any) {
+      await refreshFloorAndRequests();
+      showAlert('Update Failed', err?.message || 'Could not mark order as served.');
+    } finally {
+      setUpdatingOrderKey(null);
+    }
+  };
+
+  // Cancel an order only if kitchen has not started preparing yet (PLACED / ACCEPTED)
+  const handleCancelOrder = (tableId: string, orderId: string, orderLabel: string) => {
+    if (!orderId || updatingOrderKey) return;
+    confirmAction(
+      'Cancel Order',
+      `Cancel ${orderLabel}? This will remove it from the kitchen queue and bill.`,
+      'Cancel Order',
+      async () => {
+        setUpdatingOrderKey(orderId);
+        try {
+          await staffApi.updateOrderStatus(
+            orderId,
+            OrderStatus.CANCELLED,
+            'Cancelled by biller before kitchen preparation',
+          );
+
+          const remainingOrders = (selectedTableForBill?.orders || []).filter(
+            (o) => o.orderId !== orderId,
+          );
+          if (selectedTableForBill?.id === tableId && remainingOrders.length === 0) {
+            setSelectedTableForBill(null);
+          }
+
+          await refreshFloorAndRequests();
+          showAlert('Order Cancelled', `${orderLabel} has been cancelled.`);
+        } catch (err: any) {
+          await refreshFloorAndRequests();
+          showAlert(
+            'Cannot Cancel Order',
+            err?.message || 'Could not cancel order. Kitchen may have already started preparing.',
+          );
+        } finally {
+          setUpdatingOrderKey(null);
+        }
+      },
+    );
   };
 
   // Apply quick discount to active bill
@@ -720,12 +844,13 @@ const filteredTables = useMemo(() => {
           return { ...t, status: 'VACANT', orders: [], guests: undefined, activeOrderTime: undefined };
         }
         if (t.id === transferTargetId) {
+          const hasBillableOrder = transferredOrders.length > 0 && getOrdersValue(transferredOrders) > 0;
           return {
             ...t,
-            status: 'DINING',
-            orders: transferredOrders,
-            guests: selectedTableForBill.guests || 2,
-            activeOrderTime: selectedTableForBill.activeOrderTime || 'Live',
+            status: hasBillableOrder ? 'DINING' : 'VACANT',
+            orders: hasBillableOrder ? transferredOrders : [],
+            guests: hasBillableOrder ? selectedTableForBill.guests || 2 : undefined,
+            activeOrderTime: hasBillableOrder ? selectedTableForBill.activeOrderTime || 'Live' : undefined,
           };
         }
         return t;
@@ -834,6 +959,38 @@ const filteredTables = useMemo(() => {
     setIsCashDropModalOpen(false);
   };
 
+  // Add Dining Table or Room directly from Biller Home Page
+  const handleCreateTable = async (
+    type: 'TABLE' | 'ROOM',
+    num: string,
+    sectionOrFloor: string,
+    capacity?: number,
+    floorNumber?: string
+  ) => {
+    const isRoom = type === 'ROOM';
+    try {
+      await staffApi.createTable({
+        restaurantId: user?.restaurantId,
+        restaurantSlug: user?.restaurantSlug || 'wharf',
+        type,
+        tableNumber: num,
+        sectionName: sectionOrFloor,
+        capacity: isRoom ? 2 : (capacity || 4),
+        floorNumber: isRoom ? (floorNumber || '1') : undefined,
+      });
+      await refreshFloorAndRequests();
+      showAlert(
+        isRoom ? 'Room Created' : 'Table Created',
+        isRoom
+          ? `Room ${num} on ${sectionOrFloor} saved and ready on floor POS.`
+          : `Table ${num} in ${sectionOrFloor} saved and ready on floor POS.`
+      );
+    } catch (err: any) {
+      showAlert('Create Failed', err?.message || 'Could not create table or room.');
+      throw err;
+    }
+  };
+
               if (!user) return null;
 
               // Bottom Navigation tabs with elevated center "+" button for Manual POS
@@ -910,16 +1067,45 @@ const filteredTables = useMemo(() => {
                         <View style={styles.floorHeader}>
                           <View style={styles.floorHeaderTitleRow}>
                             <Text style={styles.floorTitle}>FLOOR POS</Text>
+                            <TouchableOpacity
+                              style={styles.quickPunchBtn}
+                              onPress={() => setIsAddTableOpen(true)}
+                              activeOpacity={0.8}
+                            >
+                              <Text style={styles.quickPunchBtnText}>+ ADD TABLE</Text>
+                            </TouchableOpacity>
                           </View>
 
                           <Text style={styles.floorSubtitle}>Tap occupied space to inspect bill or tap + on bottom bar to punch new order.</Text>
+
+                          {/* Search Table or Room */}
+                          <View style={styles.floorSearchBox}>
+                            <TextInput
+                              style={styles.floorSearchInput}
+                              placeholder="Search table, room, or section..."
+                              placeholderTextColor="#9CA3AF"
+                              value={floorSearchQuery}
+                              onChangeText={setFloorSearchQuery}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              returnKeyType="search"
+                            />
+                            {floorSearchQuery.length > 0 && (
+                              <TouchableOpacity
+                                style={styles.floorSearchClearBtn}
+                                onPress={() => setFloorSearchQuery('')}
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                              >
+                                <Text style={styles.floorSearchClearText}>✕</Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
 
                           {/* Status Filters */}
                           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
                             {[
                               { key: 'ALL', label: `ALL (${tables.length})` },
                               { key: 'OCCUPIED', label: `DINING (${tables.filter((t) => t.status !== 'VACANT').length})` },
-                              { key: 'READY_BILL', label: `READY BILL (${tables.filter((t) => t.status === 'READY_BILL').length})` },
                               { key: 'VACANT', label: `VACANT (${tables.filter((t) => t.status === 'VACANT').length})` },
                             ].map((f) => (
                               <TouchableOpacity
@@ -937,7 +1123,6 @@ const filteredTables = useMemo(() => {
                         <View style={styles.tableGrid}>
                           {filteredTables.map((table) => {
                             const isVacant = table.status === 'VACANT';
-                            const isBillDue = table.status === 'READY_BILL';
                             const isCalling = table.status === 'SERVICE_CALL';
                             const { grandTotal } = calculateBillTotals(table);
 
@@ -948,7 +1133,6 @@ const filteredTables = useMemo(() => {
                                   styles.tableCard,
                                   isVacant && styles.tableCardVacant,
                                   !isVacant && styles.tableCardDining,
-                                  isBillDue && styles.tableCardBillDue,
                                   isCalling && styles.tableCardCalling,
                                 ]}
                                 onPress={() => handleOpenTableBill(table)}
@@ -963,16 +1147,14 @@ const filteredTables = useMemo(() => {
                                     style={[
                                       styles.statusPill,
                                       isVacant && styles.statusPillVacant,
-                                      isBillDue && styles.statusPillBillDue,
                                       isCalling && styles.statusPillCalling,
-                                      !isVacant && !isBillDue && !isCalling && styles.statusPillDining,
+                                      !isVacant && !isCalling && styles.statusPillDining,
                                     ]}
                                   >
                                     <Text
                                       style={[
                                         styles.statusPillText,
                                         isVacant && styles.statusPillTextVacant,
-                                        isBillDue && styles.statusPillTextBillDue,
                                       ]}
                                     >
                                       {table.status.replace('_', ' ')}
@@ -986,6 +1168,16 @@ const filteredTables = useMemo(() => {
                                     <Text style={styles.tableGuests}>
                                       {table.orders.length} items • {table.guests} Guests • {table.activeOrderTime}
                                     </Text>
+
+                                    {/* Room Guest Mobile Badge */}
+                                    {table.type === 'ROOM' && !!table.customerPhone && (
+                                      <View style={styles.cardRoomGuestBox}>
+                                        <Text style={styles.cardRoomGuestIcon}>📱</Text>
+                                        <Text style={styles.cardRoomGuestText} numberOfLines={1}>
+                                          Guest: {table.customerPhone}
+                                        </Text>
+                                      </View>
+                                    )}
 
                                     {/* Kitchen Update Progress on Table Card */}
                                     {table.orders.length > 0 && (
@@ -1029,10 +1221,8 @@ const filteredTables = useMemo(() => {
                                       </View>
                                     )}
 
-                                    <View style={[styles.settleActionBtn, isBillDue && styles.settleActionBtnDue]}>
-                                      <Text style={[styles.settleActionText, isBillDue && styles.settleActionTextDue]}>
-                                        {isBillDue ? 'SETTLE BILL' : 'INSPECT BILL'}
-                                      </Text>
+                                    <View style={styles.settleActionBtn}>
+                                      <Text style={styles.settleActionText}>INSPECT BILL</Text>
                                     </View>
                                   </View>
                                 ) : (
@@ -1044,6 +1234,27 @@ const filteredTables = useMemo(() => {
                               </TouchableOpacity>
                             );
                           })}
+                          {filteredTables.length === 0 && (
+                            <View style={styles.floorEmptySearchCard}>
+                              <Text style={styles.emptyTitle}>No Matching Tables or Rooms</Text>
+                              <Text style={styles.emptySubtitle}>
+                                {floorSearchQuery.trim()
+                                  ? `No space found matching "${floorSearchQuery.trim()}".`
+                                  : 'No spaces match the selected status filter.'}
+                              </Text>
+                              {(floorSearchQuery.trim().length > 0 || floorFilter !== 'ALL') && (
+                                <TouchableOpacity
+                                  style={styles.floorEmptyResetBtn}
+                                  onPress={() => {
+                                    setFloorSearchQuery('');
+                                    setFloorFilter('ALL');
+                                  }}
+                                >
+                                  <Text style={styles.floorEmptyResetText}>Reset Filters</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          )}
                         </View>
                       </View>
                     )}
@@ -1458,7 +1669,6 @@ const filteredTables = useMemo(() => {
                           const activeSpace = tables.find((t) => t.id === posTargetSpaceId) || tables[0];
                           const isVacant = activeSpace?.status === 'VACANT';
                           const isDining = activeSpace?.status === 'DINING';
-                          const isBillDue = activeSpace?.status === 'READY_BILL';
 
                           return (
                             <TouchableOpacity
@@ -1475,7 +1685,6 @@ const filteredTables = useMemo(() => {
                                     styles.dropdownStatusDot,
                                     isVacant && styles.statusDotVacant,
                                     isDining && styles.statusDotDining,
-                                    isBillDue && styles.statusDotBillDue,
                                   ]}
                                 />
                                 <Text style={styles.addOrderTableSelectText} numberOfLines={1}>
@@ -1589,7 +1798,6 @@ const filteredTables = useMemo(() => {
                                 const isSelected = posTargetSpaceId === t.id;
                                 const isVacant = t.status === 'VACANT';
                                 const isDining = t.status === 'DINING';
-                                const isBillDue = t.status === 'READY_BILL';
                                 const isCalling = t.status === 'SERVICE_CALL';
 
                                 return (
@@ -1631,7 +1839,6 @@ const filteredTables = useMemo(() => {
                                           styles.spaceTileTag,
                                           isVacant && styles.spaceTileTagVacant,
                                           isDining && styles.spaceTileTagDining,
-                                          isBillDue && styles.spaceTileTagBillDue,
                                           isCalling && styles.spaceTileTagCalling,
                                         ]}
                                       >
@@ -1640,7 +1847,6 @@ const filteredTables = useMemo(() => {
                                             styles.spaceTileDot,
                                             isVacant && styles.statusDotVacant,
                                             isDining && styles.statusDotDining,
-                                            isBillDue && styles.statusDotBillDue,
                                             isCalling && styles.statusDotCalling,
                                           ]}
                                         />
@@ -1649,17 +1855,14 @@ const filteredTables = useMemo(() => {
                                             styles.spaceTileTagText,
                                             isVacant && styles.spaceTileTagTextVacant,
                                             isDining && styles.spaceTileTagTextDining,
-                                            isBillDue && styles.spaceTileTagTextBillDue,
                                             isCalling && styles.spaceTileTagTextCalling,
                                           ]}
                                         >
                                           {isVacant
                                             ? 'Available'
-                                            : isBillDue
-                                              ? 'Bill Ready'
-                                              : isCalling
-                                                ? 'Calling'
-                                                : `${t.guests || 2} Guests`}
+                                            : isCalling
+                                              ? 'Calling'
+                                              : `${t.guests || 2} Guests`}
                                         </Text>
                                       </View>
 
@@ -1703,38 +1906,203 @@ const filteredTables = useMemo(() => {
                                 </TouchableOpacity>
                               </View>
 
-                              {/* Itemized Order List */}
-                              <ScrollView style={styles.drawerScroll} showsVerticalScrollIndicator={false}>
-                                <Text style={styles.drawerSectionHeading}>ITEMIZED ORDER BREAKDOWN ({selectedTableForBill.orders.length} ITEMS)</Text>
-
-                                {selectedTableForBill.orders.map((o) => (
-                                  <View key={o.id} style={styles.drawerItemRow}>
+                              {/* Room Customer Mobile Info Card */}
+                              {selectedTableForBill.type === 'ROOM' && !!selectedTableForBill.customerPhone && (
+                                <View style={styles.drawerRoomCustomerCard}>
+                                  <View style={styles.drawerRoomCustomerHeader}>
+                                    <View style={styles.drawerRoomCustomerBadge}>
+                                      <Text style={styles.drawerRoomCustomerBadgeText}>ROOM GUEST MOBILE</Text>
+                                    </View>
+                                    <Text style={styles.drawerRoomCustomerVerified}>✓ WhatsApp Verified</Text>
+                                  </View>
+                                  <View style={styles.drawerRoomCustomerBody}>
                                     <View style={{ flex: 1 }}>
-                                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                        <Text style={styles.drawerItemName}>{o.name}</Text>
-                                        <View
-                                          style={[
-                                            styles.kotStatusTag,
-                                            o.status === 'READY' && styles.kotStatusReady,
-                                            o.status === 'SERVED' && styles.kotStatusServed,
-                                          ]}
-                                        >
-                                          <Text style={styles.kotStatusTagText}>{o.status}</Text>
-                                        </View>
-                                      </View>
-                                      <Text style={styles.drawerItemSub}>
-                                        {o.qty} x ₹{o.price.toFixed(2)}
+                                      <Text style={styles.drawerRoomCustomerPhone}>
+                                        {selectedTableForBill.customerPhone}
                                       </Text>
                                     </View>
-
-                                    <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                                      <Text style={styles.drawerItemTotal}>₹{(o.qty * o.price).toFixed(2)}</Text>
-                                      <TouchableOpacity onPress={() => handleVoidItem(o.id, o.name)}>
-                                        <Text style={styles.voidText}>Void ✕</Text>
-                                      </TouchableOpacity>
-                                    </View>
+                                    <TouchableOpacity
+                                      style={styles.drawerRoomCallBtn}
+                                      onPress={() => Linking.openURL(`tel:${selectedTableForBill.customerPhone}`)}
+                                      activeOpacity={0.8}
+                                    >
+                                      <Text style={styles.drawerRoomCallBtnText}>📞 Call Guest</Text>
+                                    </TouchableOpacity>
                                   </View>
-                                ))}
+                                </View>
+                              )}
+
+                              {/* Itemized Order List (grouped cleanly by KOT ticket) */}
+                              <ScrollView style={styles.drawerScroll} showsVerticalScrollIndicator={false}>
+                                {(() => {
+                                  const orderGroups: Array<{
+                                    orderId?: string;
+                                    status: OrderItem['status'];
+                                    rawStatus: string;
+                                    placedAt?: string;
+                                    items: OrderItem[];
+                                  }> = [];
+                                  const groupIndexByOrderId = new Map<string, number>();
+
+                                  selectedTableForBill.orders.forEach((item) => {
+                                    const key = item.orderId || `ungrouped-${item.status}`;
+                                    const existingIdx = groupIndexByOrderId.get(key);
+                                    if (existingIdx !== undefined) {
+                                      orderGroups[existingIdx].items.push(item);
+                                    } else {
+                                      groupIndexByOrderId.set(key, orderGroups.length);
+                                      orderGroups.push({
+                                        orderId: item.orderId,
+                                        status: item.status,
+                                        rawStatus: String(item.orderStatus || item.status).toUpperCase(),
+                                        placedAt: item.placedAt,
+                                        items: [item],
+                                      });
+                                    }
+                                  });
+
+                                  return (
+                                    <>
+                                      <Text style={styles.drawerSectionHeading}>
+                                        ITEMIZED ORDER BREAKDOWN ({selectedTableForBill.orders.length} ITEMS)
+                                      </Text>
+
+                                      {orderGroups.map((group, groupIdx) => {
+                                        const isServed = group.status === 'SERVED';
+                                        const isReady = group.status === 'READY';
+                                        const canCancelBeforePrep =
+                                          Boolean(group.orderId) &&
+                                          (group.rawStatus === 'PLACED' || group.rawStatus === 'ACCEPTED');
+                                        const orderNum = orderGroups.length - groupIdx;
+                                        const timeLabel = group.placedAt
+                                          ? new Date(group.placedAt).toLocaleTimeString([], {
+                                              hour: '2-digit',
+                                              minute: '2-digit',
+                                            })
+                                          : null;
+
+                                        return (
+                                          <View
+                                            key={group.orderId || `group-${groupIdx}`}
+                                            style={styles.drawerOrderGroupCard}
+                                          >
+                                            <View style={styles.drawerOrderGroupHeader}>
+                                              <View style={{ flex: 1, marginRight: 8 }}>
+                                                <Text style={styles.drawerOrderGroupTitle}>
+                                                  {group.orderId ? `KOT #${orderNum}` : 'TABLE ITEMS'}
+                                                  {timeLabel ? ` • ${timeLabel}` : ''}
+                                                </Text>
+                                                {selectedTableForBill.type === 'ROOM' && !!selectedTableForBill.customerPhone && (
+                                                  <Text style={styles.drawerKotGuestPhone}>
+                                                    Guest: {selectedTableForBill.customerPhone}
+                                                  </Text>
+                                                )}
+                                              </View>
+                                              <View
+                                                style={[
+                                                  styles.kotStatusTag,
+                                                  isReady && styles.kotStatusReady,
+                                                  isServed && styles.kotStatusServed,
+                                                ]}
+                                              >
+                                                <Text style={styles.kotStatusTagText}>
+                                                  {group.rawStatus === 'PREPARING'
+                                                    ? 'COOKING'
+                                                    : group.rawStatus}
+                                                </Text>
+                                              </View>
+                                            </View>
+
+                                            {group.items.map((o, itemIdx) => (
+                                              <View
+                                                key={o.id}
+                                                style={[
+                                                  styles.drawerItemRow,
+                                                  itemIdx === group.items.length - 1 &&
+                                                    (!group.orderId || isServed) && { borderBottomWidth: 0 },
+                                                ]}
+                                              >
+                                                <View style={{ flex: 1 }}>
+                                                  <Text style={styles.drawerItemName}>{o.name}</Text>
+                                                  <Text style={styles.drawerItemSub}>
+                                                    {o.qty} x ₹{o.price.toFixed(2)}
+                                                    {o.notes ? ` • ${o.notes}` : ''}
+                                                  </Text>
+                                                </View>
+
+                                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                                                  <Text style={styles.drawerItemTotal}>
+                                                    ₹{(o.qty * o.price).toFixed(2)}
+                                                  </Text>
+                                                  <TouchableOpacity
+                                                    style={styles.itemRemoveCloseBtn}
+                                                    onPress={() => handleVoidItem(o.id, o.name)}
+                                                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                                    activeOpacity={0.7}
+                                                    accessibilityLabel={`Remove ${o.name}`}
+                                                  >
+                                                    <Text style={styles.itemRemoveCloseIcon}>✕</Text>
+                                                  </TouchableOpacity>
+                                                </View>
+                                              </View>
+                                            ))}
+
+                                            {group.orderId && !isServed && (
+                                              <View style={styles.kotFooterActionsRow}>
+                                                {canCancelBeforePrep && (
+                                                  <TouchableOpacity
+                                                    style={styles.kotCancelFooterBtn}
+                                                    onPress={() =>
+                                                      handleCancelOrder(
+                                                        selectedTableForBill.id,
+                                                        group.orderId!,
+                                                        `KOT #${orderNum}`,
+                                                      )
+                                                    }
+                                                    disabled={updatingOrderKey === group.orderId}
+                                                    activeOpacity={0.75}
+                                                  >
+                                                    <Text style={styles.kotCancelFooterText}>
+                                                      {updatingOrderKey === group.orderId
+                                                        ? 'Updating...'
+                                                        : 'Cancel Order'}
+                                                    </Text>
+                                                  </TouchableOpacity>
+                                                )}
+                                                <TouchableOpacity
+                                                  style={[
+                                                    styles.kotServeFooterBtn,
+                                                    { flex: 1 },
+                                                    isReady && styles.kotServeFooterBtnReady,
+                                                  ]}
+                                                  onPress={() =>
+                                                    handleMarkOrderServed(
+                                                      selectedTableForBill.id,
+                                                      group.orderId!
+                                                    )
+                                                  }
+                                                  disabled={updatingOrderKey === group.orderId}
+                                                  activeOpacity={0.75}
+                                                >
+                                                  <Text
+                                                    style={[
+                                                      styles.kotServeFooterText,
+                                                      isReady && styles.kotServeFooterTextReady,
+                                                    ]}
+                                                  >
+                                                    {updatingOrderKey === group.orderId
+                                                      ? 'Updating status...'
+                                                      : 'Mark as Served'}
+                                                  </Text>
+                                                </TouchableOpacity>
+                                              </View>
+                                            )}
+                                          </View>
+                                        );
+                                      })}
+                                    </>
+                                  );
+                                })()}
 
                                 {/* Quick Add Extra Items Button */}
                                 <TouchableOpacity
@@ -1820,16 +2188,6 @@ const filteredTables = useMemo(() => {
 
                               {/* Drawer Footer Actions */}
                               <View style={styles.drawerFooterRow}>
-                                <TouchableOpacity
-                                  style={styles.transferBtn}
-                                  onPress={() => {
-                                    setTransferTargetId('');
-                                    setIsTransferModalOpen(true);
-                                  }}
-                                >
-                                  <Text style={styles.transferBtnText}>Move Table</Text>
-                                </TouchableOpacity>
-
                                 <TouchableOpacity style={styles.settleBtn} onPress={handleOpenPayment}>
                                   <Text style={styles.settleBtnText}>SETTLE PAYMENT ₹{totals.grandTotal}</Text>
                                 </TouchableOpacity>
@@ -2245,6 +2603,13 @@ const filteredTables = useMemo(() => {
                     onDeleteItem={handleDeleteMenuItem}
                   />
 
+                  {/* Add Table / Room Modal for Biller Home Page */}
+                  <AddTableModal
+                    visible={isAddTableOpen}
+                    onClose={() => setIsAddTableOpen(false)}
+                    onAdd={handleCreateTable}
+                  />
+
                   {/* Curved Bottom Navigation with Elevated Center "+" Button for Manual POS */}
                   <CurvedBottomNav
                     tabs={navTabs}
@@ -2263,7 +2628,10 @@ const filteredTables = useMemo(() => {
               );
             }
 
-            const styles = StyleSheet.create({
+            const WEB_INPUT_NO_OUTLINE =
+  Platform.OS === 'web' ? ({ outlineStyle: 'none', outlineWidth: 0 } as any) : {};
+
+const styles = StyleSheet.create({
               safeArea: {
                 flex: 1,
                 backgroundColor: '#F9FAFB',
@@ -2316,6 +2684,57 @@ const filteredTables = useMemo(() => {
                 fontWeight: '700',
                 color: '#FFFFFF',
                 letterSpacing: 0.5,
+              },
+              floorSearchBox: {
+                flexDirection: 'row',
+                alignItems: 'center',
+                height: 40,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: '#E5E7EB',
+                backgroundColor: '#FFFFFF',
+                paddingHorizontal: 12,
+                marginTop: 10,
+                gap: 8,
+              },
+              floorSearchInput: {
+                flex: 1,
+                height: '100%',
+                fontFamily: FONTS.regular,
+                fontSize: 13.5,
+                color: '#111827',
+                ...WEB_INPUT_NO_OUTLINE,
+              },
+              floorSearchClearBtn: {
+                paddingHorizontal: 4,
+                paddingVertical: 2,
+              },
+              floorSearchClearText: {
+                fontSize: 13,
+                fontWeight: '700',
+                color: '#9CA3AF',
+              },
+              floorEmptySearchCard: {
+                width: '100%',
+                backgroundColor: '#FFFFFF',
+                padding: 24,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: '#E5E7EB',
+                alignItems: 'center',
+              },
+              floorEmptyResetBtn: {
+                marginTop: 10,
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 6,
+                backgroundColor: '#F3F4F6',
+              },
+              floorEmptyResetText: {
+                fontFamily: FONTS.bold,
+                fontSize: 11,
+                fontWeight: '700',
+                color: '#111827',
               },
               filterScroll: {
                 flexDirection: 'row',
@@ -2379,10 +2798,6 @@ const filteredTables = useMemo(() => {
               tableCardDining: {
                 borderColor: '#334155',
               },
-              tableCardBillDue: {
-                borderColor: ACTIVE_BLUE,
-                backgroundColor: '#EFF6FF',
-              },
               tableCardCalling: {
                 borderColor: '#D97706',
                 backgroundColor: '#FFFBEB',
@@ -2417,9 +2832,6 @@ const filteredTables = useMemo(() => {
               statusPillDining: {
                 backgroundColor: '#EEF2FF',
               },
-              statusPillBillDue: {
-                backgroundColor: '#DBEAFE',
-              },
               statusPillCalling: {
                 backgroundColor: '#FEF3C7',
               },
@@ -2432,9 +2844,6 @@ const filteredTables = useMemo(() => {
               },
               statusPillTextVacant: {
                 color: '#6B7280',
-              },
-              statusPillTextBillDue: {
-                color: ACTIVE_BLUE,
               },
               tableCardBody: {
                 marginTop: 8,
@@ -2469,6 +2878,28 @@ const filteredTables = useMemo(() => {
                 fontSize: 11,
                 color: '#6B7280',
                 marginTop: 1,
+              },
+              cardRoomGuestBox: {
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                backgroundColor: '#EFF6FF',
+                borderWidth: 1,
+                borderColor: '#BFDBFE',
+                borderRadius: 6,
+                paddingHorizontal: 6,
+                paddingVertical: 3,
+                marginTop: 5,
+              },
+              cardRoomGuestIcon: {
+                fontSize: 10,
+              },
+              cardRoomGuestText: {
+                fontFamily: FONTS.bold,
+                fontSize: 10,
+                fontWeight: '700',
+                color: '#1D4ED8',
+                letterSpacing: 0.2,
               },
               cardKitchenBox: {
                 marginTop: 8,
@@ -2548,19 +2979,12 @@ const filteredTables = useMemo(() => {
                 alignItems: 'center',
                 backgroundColor: '#FFFFFF',
               },
-              settleActionBtnDue: {
-                backgroundColor: ACTIVE_BLUE,
-                borderColor: ACTIVE_BLUE,
-              },
               settleActionText: {
                 fontFamily: FONTS.bold,
                 fontSize: 10,
                 fontWeight: '700',
                 color: '#111827',
                 letterSpacing: 0.5,
-              },
-              settleActionTextDue: {
-                color: '#FFFFFF',
               },
 
               /* Alerts */
@@ -2980,9 +3404,6 @@ const filteredTables = useMemo(() => {
               statusDotDining: {
                 backgroundColor: '#F59E0B',
               },
-              statusDotBillDue: {
-                backgroundColor: '#EF4444',
-              },
               statusDotCalling: {
                 backgroundColor: '#DC2626',
               },
@@ -3047,6 +3468,7 @@ const filteredTables = useMemo(() => {
                 fontSize: 15,
                 color: '#111827',
                 fontFamily: FONTS.regular,
+                ...WEB_INPUT_NO_OUTLINE,
               },
               addOrderMicBtn: {
                 width: 48,
@@ -3492,9 +3914,6 @@ const filteredTables = useMemo(() => {
               spaceTileTagDining: {
                 backgroundColor: '#FEF3C7',
               },
-              spaceTileTagBillDue: {
-                backgroundColor: '#FEE2E2',
-              },
               spaceTileTagCalling: {
                 backgroundColor: '#FEF2F2',
               },
@@ -3513,9 +3932,6 @@ const filteredTables = useMemo(() => {
               },
               spaceTileTagTextDining: {
                 color: '#B45309',
-              },
-              spaceTileTagTextBillDue: {
-                color: '#B91C1C',
               },
               spaceTileTagTextCalling: {
                 color: '#DC2626',
@@ -3562,6 +3978,74 @@ const filteredTables = useMemo(() => {
                 color: '#9CA3AF',
                 marginTop: 2,
               },
+              drawerRoomCustomerCard: {
+                marginHorizontal: 16,
+                marginTop: 12,
+                marginBottom: 4,
+                backgroundColor: '#F0FDF4',
+                borderWidth: 1,
+                borderColor: '#BBF7D0',
+                borderRadius: 10,
+                padding: 12,
+              },
+              drawerRoomCustomerHeader: {
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 6,
+              },
+              drawerRoomCustomerBadge: {
+                backgroundColor: '#DCFCE7',
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                borderRadius: 4,
+              },
+              drawerRoomCustomerBadgeText: {
+                fontFamily: FONTS.bold,
+                fontSize: 9,
+                fontWeight: '800',
+                color: '#15803D',
+                letterSpacing: 0.5,
+              },
+              drawerRoomCustomerVerified: {
+                fontFamily: FONTS.medium,
+                fontSize: 10,
+                color: '#16A34A',
+                fontWeight: '600',
+              },
+              drawerRoomCustomerBody: {
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+              },
+              drawerRoomCustomerLabel: {
+                fontFamily: FONTS.regular,
+                fontSize: 10,
+                color: '#6B7280',
+                marginBottom: 1,
+              },
+              drawerRoomCustomerPhone: {
+                fontFamily: FONTS.bold,
+                fontSize: 15,
+                fontWeight: '800',
+                color: '#14532D',
+                letterSpacing: 0.4,
+              },
+              drawerRoomCallBtn: {
+                backgroundColor: '#16A34A',
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 6,
+                flexDirection: 'row',
+                alignItems: 'center',
+              },
+              drawerRoomCallBtnText: {
+                fontFamily: FONTS.bold,
+                fontSize: 11,
+                fontWeight: '700',
+                color: '#FFFFFF',
+              },
               drawerScroll: {
                 paddingHorizontal: 16,
                 maxHeight: 400,
@@ -3573,6 +4057,80 @@ const filteredTables = useMemo(() => {
                 color: '#6B7280',
                 letterSpacing: 0.6,
                 marginVertical: 10,
+              },
+              drawerOrderGroupCard: {
+                borderWidth: 1,
+                borderColor: '#E5E7EB',
+                borderRadius: 8,
+                paddingHorizontal: 10,
+                paddingTop: 8,
+                paddingBottom: 6,
+                marginBottom: 8,
+                backgroundColor: '#FFFFFF',
+              },
+              drawerOrderGroupHeader: {
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                paddingBottom: 6,
+                borderBottomWidth: 1,
+                borderBottomColor: '#F3F4F6',
+              },
+              drawerKotGuestPhone: {
+                fontFamily: FONTS.medium,
+                fontSize: 9.5,
+                color: '#2563EB',
+                marginTop: 1,
+              },
+              drawerOrderGroupTitle: {
+                fontFamily: FONTS.bold,
+                fontSize: 10.5,
+                fontWeight: '700',
+                color: '#374151',
+                letterSpacing: 0.3,
+              },
+              kotFooterActionsRow: {
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                marginTop: 4,
+                marginBottom: 2,
+              },
+              kotCancelFooterBtn: {
+                paddingVertical: 7,
+                paddingHorizontal: 12,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: '#FECACA',
+                backgroundColor: '#FEF2F2',
+                alignItems: 'center',
+              },
+              kotCancelFooterText: {
+                fontFamily: FONTS.bold,
+                fontSize: 11,
+                fontWeight: '700',
+                color: '#DC2626',
+              },
+              kotServeFooterBtn: {
+                paddingVertical: 7,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: '#D1D5DB',
+                backgroundColor: '#F9FAFB',
+                alignItems: 'center',
+              },
+              kotServeFooterBtnReady: {
+                borderColor: '#A7F3D0',
+                backgroundColor: '#ECFDF5',
+              },
+              kotServeFooterText: {
+                fontFamily: FONTS.bold,
+                fontSize: 11,
+                fontWeight: '700',
+                color: '#374151',
+              },
+              kotServeFooterTextReady: {
+                color: '#065F46',
               },
               drawerItemRow: {
                 flexDirection: 'row',
@@ -3597,10 +4155,21 @@ const filteredTables = useMemo(() => {
                 fontSize: 13,
                 color: '#111827',
               },
-              voidText: {
-                fontSize: 10,
-                color: '#DC2626',
+              itemRemoveCloseBtn: {
+                width: 22,
+                height: 22,
+                borderRadius: 11,
+                backgroundColor: '#F3F4F6',
+                borderWidth: 1,
+                borderColor: '#E5E7EB',
+                alignItems: 'center',
+                justifyContent: 'center',
+              },
+              itemRemoveCloseIcon: {
+                fontSize: 11,
+                color: '#6B7280',
                 fontWeight: '700',
+                lineHeight: 13,
               },
               kotStatusTag: {
                 paddingHorizontal: 4,

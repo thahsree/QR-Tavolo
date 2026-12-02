@@ -33,6 +33,7 @@ export function useOwnerDashboard(restaurantSlug: string = 'wharf') {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [restaurantId, setRestaurantId] = useState<string | null>(null);
   const [restaurantName, setRestaurantName] = useState<string>('');
+  const [restaurantContactPhone, setRestaurantContactPhone] = useState<string>('');
   const [isConnected, setIsConnected] = useState<boolean>(false);
 
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
@@ -98,6 +99,20 @@ export function useOwnerDashboard(restaurantSlug: string = 'wharf') {
         }
         if (data?.restaurant?.name) {
           setRestaurantName(data.restaurant.name);
+        }
+        if (data?.restaurant?.contactPhone) {
+          setRestaurantContactPhone(data.restaurant.contactPhone);
+        } else {
+          fetch(`${API_BASE_URL}/restaurants/profile?restaurantSlug=${encodeURIComponent(restaurantSlug)}`, {
+            cache: 'no-store',
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((profile) => {
+              if (profile?.contactPhone) {
+                setRestaurantContactPhone(profile.contactPhone);
+              }
+            })
+            .catch(() => {});
         }
         if (Array.isArray(data?.categories)) {
           const flattened: StockItem[] = [];
@@ -313,6 +328,32 @@ const deleteSpace = async (id: string, label: string) => {
   }
 };
 
+const updateRestaurantContactPhone = async (contactPhone: string): Promise<boolean> => {
+  try {
+    const res = await fetch(`${API_BASE_URL}/restaurants/contact`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        restaurantId: restaurantId || undefined,
+        restaurantSlug,
+        contactPhone: contactPhone.trim(),
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const msg = Array.isArray(err.message) ? err.message.join(', ') : err.message;
+      throw new Error(msg || 'Could not update restaurant phone number.');
+    }
+    const updated = await res.json();
+    setRestaurantContactPhone(updated.contactPhone || contactPhone.trim());
+    triggerToast(`Restaurant phone updated to ${updated.contactPhone || contactPhone.trim()}.`);
+    return true;
+  } catch (err: any) {
+    triggerToast(err?.message || 'Could not update restaurant phone number.');
+    return false;
+  }
+};
+
 const totalSalesPaise = orders.reduce((acc, o) => acc + o.amountPaise, 0);
 const occupiedCount = tables.filter((t) => t.status !== 'VACANT').length;
 const kpis: KpiData = {
@@ -329,6 +370,8 @@ return {
   activeTab,
   setActiveTab,
   restaurantName,
+  restaurantContactPhone,
+  updateRestaurantContactPhone,
   isConnected,
   toastMessage,
   triggerToast,
